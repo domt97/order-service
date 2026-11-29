@@ -13,7 +13,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
-cancel, delivery quotes, `by-key/expire`, cart-service; and only once V4 runs on every instance), checks every store
+cancel, delivery quotes, `by-key/expire`, cart-service), checks every store
 with stores-service's internal `order-quote`, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
 checkout, one order per store (lines, delivery snapshot), one `ReserveStock` per order and one daily slot per store, in
@@ -25,7 +25,7 @@ re-send of open Confirm/Release, the accept deadline. Planned: cancel, the mock 
 `by-key/expire`, delivery quotes (the delivery fee stays null until then, D2).
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
-`orders` (V4). Port **8068**.
+`orders` (V4; their CHECKs V5). Port **8068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
@@ -109,9 +109,14 @@ Reasons are distinct and sorted (store, SKU, code).
   order is counted and excluded for the run but **not deferred** (moving `accept_due_at` would reopen the window): it is
   tried again next run. Kill switch `app.acceptance.job.enabled=false`: runs still refresh the overdue gauge but reject
   nothing (overdue orders keep their stock; the overdue alert fires).
-- **V4→V5**: V4 adds nullable columns, CHECKs that no old row breaks, the backfill and the indexes. V5 (separate PR,
-  after V4 runs everywhere) repeats the backfill and adds the CHECKs every row must meet. A row written by pre-V4 code
-  with no `accept_due_at` answers accept with `ACCEPT_WINDOW_CLOSED`, and the PLACED list leaves it out.
+- **V4 and V5**: V4 adds the acceptance columns (nullable, for the rolling deploy), the CHECKs no old row breaks
+  (`ck_orders_preparation`, `ck_orders_reject_reason` = the allowed codes, `ck_orders_decided_confirmed`), the backfill
+  and the indexes. V5 locks `orders`, repeats the backfill and adds the CHECKs every row meets: a waiting order has
+  `accept_due_at` (`ck_orders_awaiting_due`), an ACCEPTED one `accepted_at`, an accepted one `decided_at`, a rejected
+  order the store saw `decided_at` and a reason (`ck_orders_rejected_reason`, not V4's code list), `promised_ready_at`
+  only on an accepted one. V5 is deployed only when no instance runs pre-V4 code: such an instance's Confirmed update
+  fails the first CHECK (not retryable → reply DLT, the confirm re-send tries again). No CHECK names a later status; a seen, undecided CANCELLED order is allowed (cancel, Q-A).
+  `Order.acceptCheck` still answers `ACCEPT_WINDOW_CLOSED` for a waiting order without a deadline (fail closed).
 - **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
@@ -164,7 +169,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V4`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V5`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -187,7 +192,8 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   scheduler: the ITs call the job services). The outbox as Debezium sees it through a `test_decoding` slot
   (`support/WalSlot`); `support/Orders` and `support/Sagas` build placed checkouts and reply records.
   SQL: `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes),
-  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT`. Transactions: `CheckoutTransactionIT`,
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4 and V5 CHECKs by name), `FlywayV5MigrationIT` (V5
+  on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy: `StoreOrderTenancyIT`. Races:
   `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times). PII: `OrderPiiErrorIT`. Run:

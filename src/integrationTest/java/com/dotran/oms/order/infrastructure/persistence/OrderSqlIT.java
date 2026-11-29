@@ -145,7 +145,7 @@ class OrderSqlIT extends PostgresIT {
                 + "AND to_status = 'PLACED'", a.id().getValue())).isEqualTo(1);
 
         assertThat(apply(move(a, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.PLACED,
-                StockState.CONFIRMED).confirmedAt(now).build())).isTrue();
+                StockState.CONFIRMED).confirmedAt(now).acceptDueAt(now.plusSeconds(300)).build())).isTrue();
         assertThat(reload(a).stockDueAt()).isNull();
         assertThat(reload(a).confirmedAt()).isEqualTo(now);
     }

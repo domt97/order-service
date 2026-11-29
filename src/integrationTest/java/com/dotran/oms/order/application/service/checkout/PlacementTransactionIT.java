@@ -182,7 +182,8 @@ class PlacementTransactionIT extends PostgresIT {
         Checkout checkout = Orders.pendingCheckout(customer, Orders.now());
         transactions.place(plan(checkout, null, 2, 1), checkout.createdAt());
         jdbc.update("UPDATE orders SET status = 'PLACED', stock_state = 'CONFIRMED', order_seq = 1, "
-                + "order_number = store_code || '-261121-001' WHERE checkout_id = ?", checkout.id().getValue());
+                + "order_number = store_code || '-261121-001', confirmed_at = now(), "
+                + "accept_due_at = now() + INTERVAL '5 minutes' WHERE checkout_id = ?", checkout.id().getValue());
         jdbc.update("UPDATE checkouts SET status = 'PLACED', placed_at = now() WHERE id = ?", checkout.id().getValue());
         Checkout placed = checkouts.findByKey(checkout.cartId(), 3, CustomerId.of(customer)).orElseThrow();
         wal.changes(); // skip the placement rows

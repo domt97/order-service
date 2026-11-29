@@ -26,15 +26,15 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V4 applied into schema orders, with its history table")
+    @DisplayName("V1 to V5 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
                 + "WHERE table_schema = 'orders' AND table_name IN ('flyway_schema_history', 'outbox_events', 'checkouts', "
                 + "'orders', 'order_lines', 'store_day_counters', 'order_transitions')"))
                 .isEqualTo(7);
-        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history WHERE version IN ('1', '2', '3', '4') AND success"))
-                .isEqualTo(4);
+        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history WHERE version IN ('1', '2', '3', '4', '5') AND success"))
+                .isEqualTo(5);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -119,18 +119,20 @@ class FlywayMigrationIT extends PostgresIT {
         return checkout;
     }
 
-    /** A numbered order row in the given state, with the given V4 columns. */
+    /** A numbered order row in the given state, with the given V4 columns; an ACCEPTED one has accepted_at = decided_at. */
     private int orderRow(UUID id, UUID checkout, String status, String stock, Object confirmedAt, Object decidedAt,
                          Object preparation, Object rejectReason) {
         return jdbc.update("INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, "
                         + "local_date, order_seq, order_number, status, stock_state, currency, items_total, "
                         + "delivery_quote_id, recipient_name, phone, line1, city, country, confirmed_at, decided_at, "
-                        + "preparation_minutes, reject_reason, created_at, updated_at) "
+                        + "accepted_at, preparation_minutes, reject_reason, created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, ?, 'HCM01', DATE '2026-11-21', 1, ?, ?, ?, 'VND', 0, ?, 'r', 'p', 'l', "
-                        + "'c', 'VN', CAST(? AS timestamptz), CAST(? AS timestamptz), CAST(? AS int), CAST(? AS varchar), now(), "
+                        + "'c', 'VN', CAST(? AS timestamptz), CAST(? AS timestamptz), CAST(? AS timestamptz), CAST(? AS int), "
+                        + "CAST(? AS varchar), now(), "
                         + "TIMESTAMPTZ '2026-11-26 10:00:00+00')",
                 id, checkout, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "N-" + id, status, stock,
-                UUID.randomUUID(), confirmedAt, decidedAt, preparation, rejectReason);
+                UUID.randomUUID(), confirmedAt, decidedAt, "ACCEPTED".equals(status) ? decidedAt : null, preparation,
+                rejectReason);
     }
 
     @Test
@@ -139,43 +141,67 @@ class FlywayMigrationIT extends PostgresIT {
         UUID checkout = checkoutRow();
         java.sql.Timestamp at = java.sql.Timestamp.from(java.time.Instant.parse("2026-11-26T10:00:00Z"));
         assertThatThrownBy(() -> orderRow(UUID.randomUUID(), checkout, "ACCEPTED", "CONFIRMED", at, at, 0, null))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_orders_preparation");
         assertThatThrownBy(() -> orderRow(UUID.randomUUID(), checkout, "ACCEPTED", "CONFIRMED", at, at, null,
-                "NOT_A_CODE")).isInstanceOf(DataIntegrityViolationException.class);
+                "NOT_A_CODE")).isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_orders_reject_reason");
         // decided, but the store never saw it (no confirmation)
         assertThatThrownBy(() -> orderRow(UUID.randomUUID(), checkout, "REJECTED", "RELEASED", null, at, null,
-                "OTHER")).isInstanceOf(DataIntegrityViolationException.class);
+                "OTHER")).isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_orders_decided_confirmed");
         UUID ok = UUID.randomUUID();
         assertThat(orderRow(ok, checkout, "REJECTED", "RELEASED", at, at, 15, "ACCEPT_TIMEOUT")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT auto_accept FROM orders WHERE id = ?", Boolean.class, ok)).isFalse();
     }
+    /** An order row with every acceptance column given (null = NULL); numbered, so any status passes V3's CHECKs. */
+    private void acceptanceRow(UUID id, String status, String stock, Object confirmedAt, Object dueAt, Object acceptedAt,
+                               Object decidedAt, Object reason, Object promisedAt) {
+        jdbc.update("INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, local_date, "
+                        + "order_seq, order_number, status, stock_state, stock_due_at, currency, items_total, "
+                        + "delivery_quote_id, recipient_name, phone, line1, city, country, confirmed_at, accept_due_at, "
+                        + "accepted_at, decided_at, reject_reason, promised_ready_at, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, 'HCM01', DATE '2026-11-26', 1, ?, ?, ?, "
+                        + "CASE WHEN ? IN ('CONFIRM_SENT', 'RELEASE_SENT') THEN now() END, 'VND', 0, ?, 'r', 'p', 'l', "
+                        + "'c', 'VN', CAST(? AS timestamptz), CAST(? AS timestamptz), CAST(? AS timestamptz), "
+                        + "CAST(? AS timestamptz), CAST(? AS varchar), CAST(? AS timestamptz), now(), now())",
+                id, checkoutRow(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "N-" + id, status, stock,
+                stock, UUID.randomUUID(), confirmedAt, dueAt, acceptedAt, decidedAt, reason, promisedAt);
+    }
+
+    private void refused(String constraint, String status, String stock, Object confirmedAt, Object dueAt,
+                         Object acceptedAt, Object decidedAt, Object reason, Object promisedAt) {
+        assertThatThrownBy(() -> acceptanceRow(UUID.randomUUID(), status, stock, confirmedAt, dueAt, acceptedAt,
+                decidedAt, reason, promisedAt))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining(constraint);
+    }
 
     @Test
-    @DisplayName("V4 backfill: a waiting order without a deadline gets confirmed_at (or updated_at) + 5 min; others untouched")
-    void acceptBackfill() throws Exception {
-        String sql = new String(getClass().getResourceAsStream("/db/migration/V4__order_acceptance.sql").readAllBytes(),
-                java.nio.charset.StandardCharsets.UTF_8);
-        String backfill = sql.substring(sql.indexOf("UPDATE orders"), sql.indexOf(';', sql.indexOf("UPDATE orders")));
-        UUID checkout = checkoutRow();
-        java.sql.Timestamp confirmed = java.sql.Timestamp.from(java.time.Instant.parse("2026-11-26T09:00:00Z"));
-        UUID waiting = UUID.randomUUID();
-        UUID unconfirmed = UUID.randomUUID();
+    @DisplayName("V5: each acceptance CHECK refuses its broken row (by name) and allows the legal neighbours")
+    void v5AcceptanceChecks() {
+        java.sql.Timestamp at = java.sql.Timestamp.from(java.time.Instant.parse("2026-11-26T10:00:00Z"));
+        java.sql.Timestamp due = java.sql.Timestamp.from(java.time.Instant.parse("2026-11-26T10:05:00Z"));
+
+        refused("ck_orders_awaiting_due", "PLACED", "CONFIRMED", at, null, null, null, null, null);
+        refused("ck_orders_accepted_at", "ACCEPTED", "CONFIRMED", at, null, null, at, null, null);
+        refused("ck_orders_accept_decided", "ACCEPTED", "CONFIRMED", at, null, at, null, null, null);
+        refused("ck_orders_rejected_decided", "REJECTED", "RELEASE_SENT", at, due, null, null, null, null);
+        refused("ck_orders_rejected_reason", "REJECTED", "RELEASE_SENT", at, due, null, at, null, null);
+        refused("ck_orders_promised", "PLACED", "CONFIRMED", at, due, null, null, null, at);
+
+        // Legal rows: waiting with a deadline; finalized, stock not yet confirmed (no deadline); auto-accepted (no
+        // deadline, with a promised time); staff-rejected; timed out after the release; saga-rejected (never seen);
+        // cancelled while the confirm failed; a later cancel of a seen, undecided order (Q-A).
+        acceptanceRow(UUID.randomUUID(), "PLACED", "CONFIRMED", at, due, null, null, null, null);
+        acceptanceRow(UUID.randomUUID(), "PLACED", "CONFIRM_SENT", null, null, null, null, null, null);
         UUID accepted = UUID.randomUUID();
-        orderRow(waiting, checkout, "PLACED", "CONFIRMED", confirmed, null, null, null);
-        // no confirmed_at (not reachable in code, but the statement covers it): updated_at is the fallback
-        orderRow(unconfirmed, checkoutRow(), "PLACED", "CONFIRMED", null, null, null, null);
-        orderRow(accepted, checkoutRow(), "ACCEPTED", "CONFIRMED", confirmed, confirmed, null, null);
-
-        jdbc.update(backfill);
-        jdbc.update(backfill); // idempotent: V5 repeats it
-
-        java.util.function.Function<UUID, java.time.Instant> due = id -> {
-            java.time.OffsetDateTime t = jdbc.queryForObject("SELECT accept_due_at FROM orders WHERE id = ?",
-                    java.time.OffsetDateTime.class, id);
-            return t == null ? null : t.toInstant();
-        };
-        assertThat(due.apply(waiting)).isEqualTo(java.time.Instant.parse("2026-11-26T09:05:00Z"));
-        assertThat(due.apply(unconfirmed)).isEqualTo(java.time.Instant.parse("2026-11-26T10:05:00Z"));
-        assertThat(due.apply(accepted)).isNull();
+        acceptanceRow(accepted, "ACCEPTED", "CONFIRMED", at, null, at, at, null, due);
+        acceptanceRow(UUID.randomUUID(), "REJECTED", "RELEASE_SENT", at, due, null, at, "TOO_BUSY", null);
+        acceptanceRow(UUID.randomUUID(), "REJECTED", "RELEASED", at, due, null, due, "ACCEPT_TIMEOUT", null);
+        acceptanceRow(UUID.randomUUID(), "REJECTED", "RESERVE_REJECTED", null, null, null, null, null, null);
+        acceptanceRow(UUID.randomUUID(), "CANCELLED", "RELEASE_SENT", null, null, null, null, null, null);
+        acceptanceRow(UUID.randomUUID(), "CANCELLED", "RELEASE_SENT", at, due, null, null, null, null);
+        // An accepted order moves on to the later states keeping its acceptance columns.
+        assertThat(jdbc.update("UPDATE orders SET status = 'PREPARING' WHERE id = ?", accepted)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM orders")).isEqualTo(8);
     }
 }

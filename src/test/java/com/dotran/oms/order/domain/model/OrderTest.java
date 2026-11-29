@@ -102,7 +102,7 @@ class OrderTest {
     }
 
     @Test
-    @DisplayName("accept of a waiting order without a deadline (written by V3 code) is refused as window closed")
+    @DisplayName("accept of a waiting order without a deadline (unreachable since V5, kept fail-closed) is refused as window closed")
     void acceptWithoutDeadline() {
         Order o = seen(OrderStatus.PLACED, StockState.CONFIRMED, null);
         Order noDue = new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
