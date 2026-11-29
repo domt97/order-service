@@ -16,7 +16,8 @@ public enum StockState {
             RESERVED, EnumSet.of(CONFIRM_SENT, RELEASE_SENT),
             RESERVE_REJECTED, EnumSet.noneOf(StockState.class),
             CONFIRM_SENT, EnumSet.of(CONFIRMED, RELEASE_SENT),
-            CONFIRMED, EnumSet.noneOf(StockState.class),
+            // A store reject (or its deadline) releases confirmed stock with restock (BR-ORD-09).
+            CONFIRMED, EnumSet.of(RELEASE_SENT),
             RELEASE_SENT, EnumSet.of(RELEASED),
             RELEASED, EnumSet.noneOf(StockState.class));
 

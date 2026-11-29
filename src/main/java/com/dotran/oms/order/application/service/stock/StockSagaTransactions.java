@@ -2,6 +2,7 @@ package com.dotran.oms.order.application.service.stock;
 
 import com.dotran.oms.core.logging.LogSanitizer;
 import com.dotran.oms.order.application.command.stock.StockReplyCmd;
+import com.dotran.oms.order.application.config.AcceptanceProperties;
 import com.dotran.oms.order.application.config.StockSagaProperties;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
 import com.dotran.oms.order.application.event.OutboxMessage;
@@ -66,6 +67,7 @@ public class StockSagaTransactions {
     static final String CHECKOUT_REJECTED = "CHECKOUT_REJECTED";
     static final String RESERVE_TIMEOUT = "RESERVE_TIMEOUT";
     static final String STOCK_NOT_CONFIRMED = "STOCK_NOT_CONFIRMED";
+    static final String AUTO_ACCEPT = "AUTO_ACCEPT";
 
 
     private final CheckoutRepository checkouts;
@@ -76,6 +78,7 @@ public class StockSagaTransactions {
     private final StockCommandFactory commands;
     private final CheckoutReplyFactory replies;
     private final StockSagaProperties properties;
+    private final AcceptanceProperties acceptance;
     private final SagaMetrics metrics;
     private final Clock clock;
 
@@ -101,8 +104,7 @@ public class StockSagaTransactions {
             case RESERVATION_REJECTED -> move(order, OrderStatus.PENDING, StockState.RESERVE_SENT, OrderStatus.PENDING,
                     StockState.RESERVE_REJECTED, now,
                     b -> b.reserveRejection(CheckoutDecision.reserveRejection(reply)));
-            case CONFIRMED -> move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.PLACED,
-                    StockState.CONFIRMED, now, b -> b.confirmedAt(now));
+            case CONFIRMED -> confirmed(order, now);
             case CONFIRMATION_FAILED -> confirmationFailed(order, reply, now);
             case RELEASED -> move(order, order.status(), StockState.RELEASE_SENT, order.status(), StockState.RELEASED,
                     now, Function.identity());
@@ -307,6 +309,28 @@ public class StockSagaTransactions {
         }
         log.info("Checkout rejected after placement: checkoutId={} timedOut={} codes={}", checkout.id().getValue(),
                 timedOut, reasons.stream().map(r -> r.code().name()).distinct().toList());
+    }
+
+    /**
+     * Stock confirmed (BR-ORD-16): the store can see the order from now on. A store with auto-accept (snapshotted at
+     * placement, decision Q-D) accepts it in the same step: ACCEPTED/CONFIRMED, one history row (SYSTEM, AUTO_ACCEPT).
+     * Otherwise the order waits for the store until {@code now + window} (PLACED/CONFIRMED, no history row: the status
+     * stays). Nothing goes to inventory either way: the stock was confirmed at placement.
+     */
+    private boolean confirmed(Order order, Instant now) {
+        if (!order.acceptance().autoAccept()) {
+            return move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.PLACED, StockState.CONFIRMED,
+                    now, b -> b.confirmedAt(now).acceptDueAt(now.plus(acceptance.window())));
+        }
+        boolean moved = move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.ACCEPTED,
+                StockState.CONFIRMED, now, b -> b.confirmedAt(now).acceptedAt(now).decidedAt(now)
+                        .promisedReadyAt(order.acceptance().promisedReadyAt(now)).reason(AUTO_ACCEPT));
+        if (moved) {
+            metrics.accepted("SYSTEM");
+            log.info("Order accepted: orderId={} merchantId={} storeId={} actor=SYSTEM reason={}",
+                    order.id().getValue(), order.merchantId().getValue(), order.storeId().getValue(), AUTO_ACCEPT);
+        }
+        return moved;
     }
 
     /** BR-ORD-16: stock not confirmed → the order is cancelled, its slot given back and its lines released. */

@@ -70,7 +70,7 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
 
     private static QuoteResult closed() {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", false, List.of("OUTSIDE_HOURS"),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
     }
 
     /** The CheckoutRejected / CheckoutPlaced rows as Debezium would read them. */
@@ -120,7 +120,7 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
     @DisplayName("an open store and a matching SKU → PENDING checkout, one order, one ReserveStock in the WAL, no reply")
     void placementStarted() throws Exception {
         quotes = new StubQuotes(store -> new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null)));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null)));
         UUID cart = UUID.randomUUID();
         consume(cart, message(cart, "TS-M"));
         assertThat(count("SELECT count(*) FROM checkouts WHERE cart_id = ? AND status = 'PENDING'", cart)).isEqualTo(1);
@@ -161,7 +161,7 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
     void emojiSkuUnknown() throws Exception {
         String sku = "\uD83D\uDE00".repeat(100);
         quotes = new StubQuotes(store -> new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(),
-                List.of(new OrderQuote.SkuQuote(sku, false, null, null, null, null, null, null, null)), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null)));
+                List.of(new OrderQuote.SkuQuote(sku, false, null, null, null, null, null, null, null)), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null)));
         UUID cart = UUID.randomUUID();
         String value = message(cart, sku);
         consume(cart, value);

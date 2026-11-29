@@ -28,6 +28,13 @@ public interface OrderRepository {
     /** The ids an inventory reply needs before it locks anything; empty for another merchant's or store's order. */
     Optional<OrderKey> findScoped(OrderId id, MerchantId merchantId, StoreId storeId);
 
+    /**
+     * The order a store's staff decide on, with its lines, locked FOR UPDATE (lock timeout applies): only by its
+     * merchant and store, and only once its stock was confirmed. Empty otherwise. The result holds delivery data: never
+     * log it or put it in an exception (BR-ORD-15).
+     */
+    Optional<Order> lockVisible(OrderId id, MerchantId merchantId, StoreId storeId);
+
     /** A checkout's orders with their lines, no lock, in id order. */
     List<Order> findByCheckout(CheckoutId checkoutId, CustomerId customerId);
 
@@ -45,6 +52,16 @@ public interface OrderRepository {
      * their lines, locked FOR UPDATE SKIP LOCKED.
      */
     List<Order> lockDueStockCommands(Instant now, int limit, Set<UUID> excluded);
+
+    /**
+     * System-wide deadline-job read: the order waiting for its store longest past its deadline
+     * ({@code accept_due_at <= now}), not in {@code excluded}, with its lines, locked FOR UPDATE SKIP LOCKED; empty when
+     * none is due. Holds delivery data: never log it (BR-ORD-15).
+     */
+    Optional<Order> lockNextOverdue(Instant now, Set<UUID> excluded);
+
+    /** The earliest deadline of the orders waiting for their store (system-wide, for a gauge); empty when none waits. */
+    Optional<Instant> earliestAcceptDue();
 
     /** One order again for the row-by-row re-send: still CONFIRM_SENT/RELEASE_SENT and due, SKIP LOCKED; else empty. */
     Optional<Order> relockDue(OrderId id, MerchantId merchantId, Instant now);

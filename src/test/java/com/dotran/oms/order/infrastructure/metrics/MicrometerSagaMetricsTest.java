@@ -44,4 +44,28 @@ class MicrometerSagaMetricsTest {
         assertThat(registry.get(MicrometerSagaMetrics.PREFIX + "job.failure").tags("kind", "TRANSIENT").counter()
                 .count()).isEqualTo(1.0);
     }
+
+    @Test
+    @DisplayName("oldest overdue: 0 before the first run, with nothing waiting and while the earliest deadline is ahead; else seconds past it")
+    void oldestOverdue() {
+        assertThat(gauge("acceptance.oldest.overdue.seconds")).isZero();
+        metrics.earliestAcceptDue(clock.instant().plusSeconds(60));
+        assertThat(gauge("acceptance.oldest.overdue.seconds")).isZero();
+        metrics.earliestAcceptDue(clock.instant().minusSeconds(90));
+        assertThat(gauge("acceptance.oldest.overdue.seconds")).isEqualTo(90.0);
+        metrics.earliestAcceptDue(null);
+        assertThat(gauge("acceptance.oldest.overdue.seconds")).isZero();
+    }
+
+    @Test
+    @DisplayName("accept-deadline: its abort gauge exists from startup; decisions counted by actor (and reason)")
+    void acceptance() {
+        assertThat(gauge("job.consecutive.aborts", "job", "accept-deadline")).isZero();
+        metrics.accepted("STORE");
+        metrics.storeRejected("SYSTEM", com.dotran.oms.order.domain.enums.StoreRejectReason.ACCEPT_TIMEOUT);
+        assertThat(registry.get(MicrometerSagaMetrics.PREFIX + "acceptance.accepted").tags("actor", "STORE")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.get(MicrometerSagaMetrics.PREFIX + "acceptance.rejected")
+                .tags("actor", "SYSTEM", "reason", "ACCEPT_TIMEOUT").counter().count()).isEqualTo(1.0);
+    }
 }

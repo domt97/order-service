@@ -3,6 +3,7 @@ package com.dotran.oms.order.support;
 import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.logging.MdcPropagation;
 import com.dotran.oms.order.application.client.OrderQuoteClient;
+import com.dotran.oms.order.application.config.AcceptanceProperties;
 import com.dotran.oms.order.application.config.CheckoutProperties;
 import com.dotran.oms.order.application.config.StockSagaProperties;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
@@ -44,9 +45,9 @@ import java.util.function.Function;
 /**
  * Base of the integration tests: one Postgres 16 container for the whole run (wal_level=logical, for {@link WalSlot}),
  * Flyway with the settings of application.yaml (on the application DataSource) into schema {@code orders}, the JPA
- * slice plus the persistence adapters, the checkout and stock saga services and the consumers. The order-quote client
- * is a stub the test sets ({@link #quotes}). No Kafka, no scheduler. Tests run without a surrounding transaction (each
- * call commits); every table is truncated before each test.
+ * slice plus the persistence adapters, the checkout, stock saga and store order services and the consumers. The
+ * order-quote client is a stub the test sets ({@link #quotes}). No Kafka, no scheduler. Tests run without a surrounding
+ * transaction (each call commits); every table is truncated before each test.
  */
 @DataJpaTest(showSql = false, properties = {
         "spring.jpa.hibernate.ddl-auto=none",
@@ -117,7 +118,7 @@ public abstract class PostgresIT {
 
         public static QuoteResult open() {
             return new QuoteResult.Ok(new com.dotran.oms.order.application.dto.quote.OrderQuote("ACTIVE", "VND", true,
-                    List.of(), List.of(), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null));
+                    List.of(), List.of(), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
         }
 
         @Override
@@ -128,7 +129,7 @@ public abstract class PostgresIT {
 
     @TestConfiguration
     @ComponentScan(basePackages = "com.dotran.oms.order.infrastructure.persistence")
-    @EnableConfigurationProperties({CheckoutProperties.class, StockSagaProperties.class})
+    @EnableConfigurationProperties({CheckoutProperties.class, StockSagaProperties.class, AcceptanceProperties.class})
     @Import({CheckoutTransactions.class, PlaceCheckoutService.class, PlaceCheckoutValidator.class,
             QuoteReasonMapper.class, PlacementPlanner.class, CheckoutReplyFactory.class, StockCommandFactory.class,
             PlaceCheckoutConsumer.class, MessagingConfig.class, MdcProperties.class, MdcPropagation.class,
@@ -137,7 +138,12 @@ public abstract class PostgresIT {
             com.dotran.oms.order.application.service.stock.ReserveTimeoutService.class,
             com.dotran.oms.order.application.service.stock.StockCommandResendService.class,
             com.dotran.oms.order.infrastructure.message.StockReplyConsumers.class,
-            com.dotran.oms.order.infrastructure.metrics.MicrometerSagaMetrics.class})
+            com.dotran.oms.order.infrastructure.metrics.MicrometerSagaMetrics.class,
+            com.dotran.oms.order.application.service.order.StoreOrderQueryService.class,
+            com.dotran.oms.order.application.service.order.AcceptOrderService.class,
+            com.dotran.oms.order.application.service.order.RejectOrderService.class,
+            com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class,
+            com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class})
     static class Config {
 
         @Bean

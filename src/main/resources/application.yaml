@@ -19,9 +19,9 @@ spring:
     password: ${DB_PASSWORD:postgres}
 
     hikari:
-      # 15: up to 6 listener threads (PlaceCheckout + 5 replies) and 2 job threads each hold one connection at a time,
-      # plus HTTP and headroom.
-      maximum-pool-size: 15
+      # 20: up to 6 listener threads (PlaceCheckout + 5 replies) and 3 job threads each hold one connection at a time,
+      # plus the store's REST calls (one short transaction each) and headroom.
+      maximum-pool-size: 20
       minimum-idle: 5
       idle-timeout: 30000
       connection-timeout: 20000
@@ -56,9 +56,10 @@ spring:
 
   task:
     scheduling:
-      # Two jobs (reserve timeout, stock command re-send): one thread each, so a slow run of one never delays the other.
+      # Three jobs (reserve timeout, stock command re-send, accept deadline): one thread each, so a slow run of one
+      # never delays the others.
       pool:
-        size: 2
+        size: 3
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -70,8 +71,9 @@ spring:
 app:
   kafka:
     place-checkout:
-      # Off until the go-live gates ship (D1: acceptance and cancel, delivery quotes, by-key/expire, cart-service):
-      # a placed and confirmed order holds its stock sold and nothing can accept, cancel or auto-reject it yet.
+      # Off until the go-live gates ship (D1: cancel, delivery quotes, by-key/expire, cart-service; acceptance is
+      # built): an accepted order holds its stock sold and nothing can cancel it yet. Also off until V4 runs on every
+      # instance (rows written by pre-V4 code have no accept deadline).
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener): worst case per record = lookup (Hikari wait 20 s) + quoting
       # <= quote-budget (20 s) + placement transaction (20 s wait + 10 s) + DailyCapReached -> outcome transaction
@@ -107,14 +109,32 @@ app:
     run-budget: ${STOCK_RUN_BUDGET:PT5S}
     # Checkouts per timeout run, orders per re-send batch (max 50).
     batch-size: ${STOCK_BATCH_SIZE:50}
+  acceptance:
+    # BR-ORD-16: a store without auto-accept must accept within this once the stock is confirmed, or the order is
+    # rejected (ACCEPT_TIMEOUT) and its stock released.
+    window: ${ACCEPT_WINDOW:PT5M}
+    # The deadline job: rejects orders past their window (ACCEPT_TIMEOUT) and releases their stock. No startup grace
+    # (Q-G). enabled=false is the kill switch: runs still refresh the gauge
+    # order.saga.acceptance.oldest.overdue.seconds but reject nothing, so overdue orders keep their stock and the
+    # overdue alert fires. Worst run: 50 orders x 10 s transaction, but the 5 s budget is
+    # checked before each one, so a run starts no order after 5 s.
+    job:
+      enabled: ${ACCEPT_JOB_ENABLED:true}
+      delay: ${ACCEPT_JOB_DELAY:PT10S}
+      batch-size: ${ACCEPT_JOB_BATCH_SIZE:50}
+      run-budget: ${ACCEPT_JOB_RUN_BUDGET:PT5S}
   clients:
     stores:
       base-url: ${STORES_SERVICE_URL:http://localhost:8048}
       connect-timeout: ${STORES_CONNECT_TIMEOUT:PT1S}
       # Per call, capped by what is left of quote-budget.
       read-timeout: ${STORES_READ_TIMEOUT:PT3S}
-  # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...). Add `orderId` (uuid) here with the
-  # first /orders/{orderId} path.
+  # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...) and the order id of
+  # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}.
+  logging:
+    mdc:
+      fields:
+        orderId: { format: uuid, sources: [path] }
   swagger:
     title: Order Service API
     version: v1

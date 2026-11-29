@@ -70,12 +70,12 @@ class PlaceCheckoutServiceTest {
 
     private static QuoteResult closedStore() {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", false, List.of("OUTSIDE_HOURS"),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
     }
 
     private static QuoteResult openStore() {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
     }
 
     private static Checkout stored(PlaceCheckoutCmd cmd, CheckoutStatus status, RejectionCode code) {
@@ -201,11 +201,11 @@ class PlaceCheckoutServiceTest {
                 new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(
                         new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M",
                                 new java.math.BigDecimal("25000"))), "q-1", "Asia/Ho_Chi_Minh",
-                        java.time.LocalDate.of(2026, 11, 16), null)),
+                        java.time.LocalDate.of(2026, 11, 16), null, false, null)),
                 new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(
                         new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M",
                                 new java.math.BigDecimal("-1"))), "HCM01", "Asia/Ho_Chi_Minh",
-                        java.time.LocalDate.of(2026, 11, 16), null)));
+                        java.time.LocalDate.of(2026, 11, 16), null, false, null)));
         assertThat(service.place(Checkouts.valid().build())).isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);
         assertThat(service.place(Checkouts.valid().cartVersion(4).build()))
                 .isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);

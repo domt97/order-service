@@ -17,7 +17,7 @@ public record OrderQuoteResponse(Store store, String merchantStatus, LocalDate l
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Store(UUID id, String status, String currency, String code, String timeZone,
-                        Integer maxOrdersPerDay) {
+                        Integer maxOrdersPerDay, Boolean autoAcceptOrder, Integer preparationTimeMinutes) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

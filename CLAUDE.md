@@ -11,18 +11,21 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 ## Owns
 
-**Today: checkout intake and placement** (ADR 0007, ADR 0006). Consumes `PlaceCheckout` (Kafka, listener **off by
-default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built: acceptance and cancel,
-delivery quotes, `by-key/expire`, cart-service), checks every store with stores-service's internal `order-quote`, and
-answers a failing checkout with `CheckoutRejected` through `outbox_events` (connector `order-outbox-cdc`, `development`
-repo). A passing checkout is **placed**: a PENDING checkout, one order per store (lines, delivery snapshot), one
-`ReserveStock` per order and one daily slot per store, in one transaction. Inventory's five replies (listeners **on by
-default**, `app.kafka.stock-replies.enabled`, so a started saga always ends) decide it: `CheckoutPlaced` with the order
-numbers, or `CheckoutRejected` with every reason. Two jobs: reserve timeout and the re-send of open Confirm/Release.
-Planned: store accept/reject, the mock delivery partner, COD reconciliation, `by-key/expire`, delivery quotes (the
-delivery fee stays null until then, D2).
+**Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
+(Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
+cancel, delivery quotes, `by-key/expire`, cart-service; and only once V4 runs on every instance), checks every store
+with stores-service's internal `order-quote`, and answers a failing checkout with `CheckoutRejected` through
+`outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
+checkout, one order per store (lines, delivery snapshot), one `ReserveStock` per order and one daily slot per store, in
+one transaction. Inventory's five replies (listeners **on by default**, `app.kafka.stock-replies.enabled`, so a started
+saga always ends) decide it: `CheckoutPlaced` with the order
+numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
+staff accept or reject it over REST, and a job rejects it after the 5-minute window. Three jobs: reserve timeout, the
+re-send of open Confirm/Release, the accept deadline. Planned: cancel, the mock delivery partner, COD reconciliation,
+`by-key/expire`, delivery quotes (the delivery fee stays null until then, D2).
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
-V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3). Port **8068**.
+V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
+`orders` (V4). Port **8068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
@@ -64,7 +67,7 @@ Reasons are distinct and sorted (store, SKU, code).
   stays PLACED.
 - **Lock order everywhere**: checkouts → orders (id order) → `store_day_counters` in `StoreOrder.BY_STORE_ID` order
   (the uuid **string**, which is Postgres's uuid order; `UUID.compareTo` is not). Never take counters in order-id order.
-- **Jobs** (`infrastructure/job`, `fixedDelay` 10 s, scheduler pool 2, SKIP LOCKED so instances split the rows):
+- **Jobs** (`infrastructure/job`, `fixedDelay` 10 s, scheduler pool 3, SKIP LOCKED so instances split the rows):
   `ReserveTimeoutService` (no work for 150 s after start; one checkout per transaction, ≤ 50 per run) and
   `StockCommandResendService` (batches of ≤ 50; re-send interval 150 s doubling to 10 min; ERROR + metric from attempt
   3; never gives up). Both services are **not** `@Transactional`; the run budget (5 s) is checked before each call. A
@@ -72,13 +75,55 @@ Reasons are distinct and sorted (store, SKU, code).
   least one). A connection failure or a failure that names no row stops the run (`jobAborted`). Worst run 85 s / 90 s.
   A poisoned checkout stays PENDING until an operator fixes it (oldest-PENDING gauge, `jobFailure` alert).
 
+### Store accept and reject (BR-ORD-06, BR-ORD-08, BR-ORD-16; decisions Q-A..Q-H)
+- **Snapshot at placement** (Q-D): the store's `autoAcceptOrder` (missing → false) and `preparationTimeMinutes`
+  (missing or ≤ 0 → none) from the order-quote, in `orders.auto_accept` / `preparation_minutes` (`Acceptance`).
+- **Stock confirmed** (`StockSagaTransactions`, CONFIRMED case): auto-accept → ACCEPTED/CONFIRMED in one step
+  (`accepted_at` = `decided_at` = `confirmed_at`, one history row SYSTEM/`AUTO_ACCEPT`); otherwise PLACED/CONFIRMED with
+  `accept_due_at` = now + `app.acceptance.window` (5 min), no history row. The store sees an order only from here
+  (`confirmed_at IS NOT NULL`); `decided_at` is set only on decisions it could see. Nothing goes to inventory: the stock
+  was confirmed at placement. `promised_ready_at` = accepted + preparation time, or null.
+- **REST** `/v1/order/merchants/{merchantId}/stores/{storeId}/orders` (public, no auth yet, D1): list
+  (`status=PLACED|ACCEPTED|REJECTED`, `pageSize` 1..50, default 20, opaque `after` cursor; PLACED by deadline,
+  decided latest first; a merchant/store pair that does not belong together gives an empty list), detail,
+  `POST …/{orderId}/accept`, `POST …/{orderId}/reject {reason}` (`OUT_OF_STOCK`, `TOO_BUSY`, `STORE_CLOSING`, `OTHER`,
+  Q-B). The responses carry no customer or delivery data (Q-E): reads use `StoreOrderViewRepository`, which selects no
+  delivery column.
+- **Writes** lock the order row by merchant and store (`lockVisible`, FOR UPDATE, lock 2 s, statement 3 s,
+  transaction 5 s), decide on it (`Order.acceptCheck` / `rejectCheck`), then make a guarded update that also carries
+  the store (`OrderTransition.storeDecision`) and, for accept, `accept_due_at > now`. A repeat of the same decision is
+  200 with nothing written (a repeated reject keeps the first code). Accept writes no counter and no message. Reject
+  (staff and job share `OrderDecisionTransactions.reject`) → REJECTED/RELEASE_SENT, `release_restock = true` (also for
+  OUT_OF_STOCK, Q-H), `release_reason` STORE_REJECTED or ACCEPT_TIMEOUT, the daily slot back, one Release in the outbox;
+  the re-send job repeats it. Staff may reject after the deadline until the job has.
+- **Error codes** (API: renaming one is BREAKING): 409 `ACCEPT_WINDOW_CLOSED` (deadline passed, or rejected for it),
+  `ORDER_REJECTED`, `ORDER_ACCEPTED`, `ORDER_NOT_ACCEPTABLE`, `ORDER_NOT_REJECTABLE`; 400 `VALIDATION_FAILED` (every
+  400, Spring's own included, is an ErrorResponse whose message never repeats the input); 503 `ORDER_BUSY` +
+  `Retry-After: 1` (lock or statement timeout, deadlock); 404 without a code (missing, another merchant's or store's,
+  not confirmed).
+  Any other database failure is a 500; so is a pool wait timeout (`CannotCreateTransactionException` is PERSISTENT for
+  `DbFailures`). `OrderExceptionHandler` runs before oms-core's advice (`HIGHEST_PRECEDENCE`), 4xx log at INFO.
+- **Deadline job** (`AcceptDeadlineJob` → `RejectOverdueOrdersService` → `OrderDecisionTransactions.rejectOneOverdue`):
+  one order per transaction (10 s), the order longest overdue, SKIP LOCKED, ≤ 50 per run, 5 s budget, **no startup
+  grace** (Q-G: an order whose Confirmed reply is still queued is CONFIRM_SENT, which the job never touches). A failing
+  order is counted and excluded for the run but **not deferred** (moving `accept_due_at` would reopen the window): it is
+  tried again next run. Kill switch `app.acceptance.job.enabled=false`: runs still refresh the overdue gauge but reject
+  nothing (overdue orders keep their stock; the overdue alert fires).
+- **V4→V5**: V4 adds nullable columns, CHECKs that no old row breaks, the backfill and the indexes. V5 (separate PR,
+  after V4 runs everywhere) repeats the backfill and adds the CHECKs every row must meet. A row written by pre-V4 code
+  with no `accept_due_at` answers accept with `ACCEPT_WINDOW_CLOSED`, and the PLACED list leaves it out.
+- **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
+  explicitly.
+
 ### Metrics and alerts
 Micrometer, prefix `order.saga.`, on `/actuator/metrics`. Tags never carry an id. There is no alert backend yet; define
 these with it: oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
 reset by a clean run, not a time window: with the database down each aborted run takes ~30 s); any
-`counter.giveback.missed`.
+`counter.giveback.missed`; `acceptance.oldest.overdue.seconds` > 60 (the deadline job is stuck or switched off, so
+stock stays held). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
+`acceptance.rejected{actor,reason}` show the decisions.
 
 ## Layout (`com.dotran.oms.order`)
 
@@ -101,7 +146,7 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 
 Every log line carries the MDC (`logging.pattern.correlation: "[%X] "`): `requestId` (from `X-Request-Id` or generated,
 echoed in the response) and the request values in `app.logging.mdc.fields` (oms-core defaults: `merchantId`,
-`storeId`, `productId`, …). Add `orderId` (format `uuid`) there with the first `/orders/{orderId}` path. Outbound HTTP
+`storeId`, `productId`, …) plus `orderId` (path, `uuid`). Outbound HTTP
 built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Request-Id` (oms-core 1.2.0
 `RequestIdClientConfig`); a third-party client (delivery partner) must use `RestClient.builder()` instead.
 
@@ -119,7 +164,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V3`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V4`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -128,8 +173,11 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 - **Unit tests** (`src/test`): JUnit 5 + Mockito, no DB. `CoreProfileConfigTest` guards `profiles.include: core`,
   the name, the port, the Flyway schema, `logServerErrorDetail=false`, no Flyway connection of its own, the pools and
   the actuator exposure; `PlaceCheckoutListenerConfigTest` that the listener is off by default,
-  `StockReplyListenerConfigTest` that the reply listeners are on. The job services are tested with a moving clock
-  (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`: grace, budget, each failure path).
+  `StockReplyListenerConfigTest` that the reply listeners are on. `StoreOrderControllerTest` is the `@WebMvcTest` slice with both advices (every 400 an ErrorResponse, 409,
+  503, no PII in the JSON); it imports the oms-core beans the slice needs (`MdcProperties`,
+  `RequestLoggingProperties`). The job services are tested with a moving clock
+  (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`: grace, budget, each
+  failure path, the kill switch).
   `StoresOrderQuoteClientTest` runs against a real local JDK `HttpServer` (MockRestServiceServer replaces the request
   factory and cannot prove timeouts). Contract tests validate payloads against `src/contractTest/resources` (copies of
   the workspace schemas, byte-equal: re-copy when a schema changes). Run: `./gradlew test`.
@@ -138,10 +186,12 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   (`support/PostgresIT`, with the checkout and saga services, the consumers and a stub order-quote client; no Kafka, no
   scheduler: the ITs call the job services). The outbox as Debezium sees it through a `test_decoding` slot
   (`support/WalSlot`); `support/Orders` and `support/Sagas` build placed checkouts and reply records.
-  SQL: `CheckoutSqlIT`, `OrderSqlIT`, `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT`. Transactions:
-  `CheckoutTransactionIT`, `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`,
-  `ReserveTimeoutJobIT`, `StockCommandResendJobIT`. Races: `StockSagaConcurrencyIT` (repeated 5 times). PII:
-  `OrderPiiErrorIT`. Run: `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
+  SQL: `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes),
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT`. Transactions: `CheckoutTransactionIT`,
+  `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `ReserveTimeoutJobIT`,
+  `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy: `StoreOrderTenancyIT`. Races:
+  `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times). PII: `OrderPiiErrorIT`. Run:
+  `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
 
 ## Git workflow
 
@@ -169,8 +219,11 @@ OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `c
   check that `V1` is **applied** (a `flyway_schema_history` row with `version = '1'`), not only that the history table
   exists: it exists from the first start, before any migration.
 - **The PlaceCheckout listener is off** (`app.kafka.place-checkout.enabled: false`, also gates `PlaceCheckout.DLT`):
-  D1, turn it on only for local tests until the go-live gates are built. A placed and confirmed order holds its stock
-  sold and nothing can accept, cancel or auto-reject it yet; the app logs a WARN at startup when it is on.
+  D1, turn it on only for local tests until the go-live gates are built. An accepted order holds its stock sold and
+  nothing can cancel it yet; the app logs a WARN at startup when it is on.
+- **Store decisions take one order row, then one counter**, and never the checkout: the reply handlers take checkout →
+  orders → counters, so there is no cycle. A transaction touches at most one (store, local day) per store
+  (`uk_orders_checkout_store`), so store order alone orders the counters.
 - **The stock-reply listeners are on** even while PlaceCheckout is off (`app.kafka.stock-replies.enabled`, also gates
   the five reply DLTs): `false` only for a local run without Kafka.
 - **Never log the delivery data** (BR-ORD-15). The decoder's mapper has `INCLUDE_SOURCE_IN_LOCATION` off and the DLT

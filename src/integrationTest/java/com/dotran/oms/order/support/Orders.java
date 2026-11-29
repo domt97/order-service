@@ -10,6 +10,7 @@ import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.model.Checkout;
 import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.domain.model.OrderLine;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 
 import java.math.BigDecimal;
@@ -47,5 +48,12 @@ public final class Orders {
                                 OrderLine... lines) {
         return Order.pending(checkout, CustomerId.of(customer), MerchantId.of(merchant), StoreId.of(store), "HCM01",
                 DAY, "VND", UUID.randomUUID(), DELIVERY, List.of(lines), now);
+    }
+
+    /** {@link #pending} with the store's acceptance settings (auto-accept, preparation time). */
+    public static Order pending(CheckoutId checkout, UUID customer, UUID merchant, UUID store, Acceptance acceptance,
+                                Instant now, OrderLine... lines) {
+        return Order.pending(checkout, CustomerId.of(customer), MerchantId.of(merchant), StoreId.of(store), "HCM01",
+                DAY, "VND", UUID.randomUUID(), DELIVERY, List.of(lines), acceptance, now);
     }
 }

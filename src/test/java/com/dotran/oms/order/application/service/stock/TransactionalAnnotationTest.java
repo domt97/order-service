@@ -49,4 +49,41 @@ class TransactionalAnnotationTest {
         assertThat(gauge.timeout()).isEqualTo(5);
         assertThat(gauge.readOnly()).isTrue();
     }
+
+    @Test
+    @DisplayName("store REST: reads read-only and writes 5 s; the shared reject needs the caller's transaction")
+    void storeBoundaries() throws Exception {
+        Class<?> query = com.dotran.oms.order.application.service.order.StoreOrderQueryService.class;
+        for (Method m : new Method[]{
+                query.getMethod("list", com.dotran.oms.order.application.command.order.ListStoreOrdersCmd.class),
+                query.getMethod("get", com.dotran.oms.order.application.command.order.StoreOrderRef.class)}) {
+            assertThat(m.getAnnotation(Transactional.class).timeout()).as(m.getName()).isEqualTo(5);
+            assertThat(m.getAnnotation(Transactional.class).readOnly()).as(m.getName()).isTrue();
+        }
+        assertThat(com.dotran.oms.order.application.service.order.AcceptOrderService.class
+                .getMethod("accept", com.dotran.oms.order.application.command.order.StoreOrderRef.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
+        assertThat(com.dotran.oms.order.application.service.order.RejectOrderService.class
+                .getMethod("reject", com.dotran.oms.order.application.command.order.StoreOrderRef.class, String.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
+        Method reject = Arrays.stream(com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class
+                .getMethods()).filter(m -> m.getName().equals("reject")).findFirst().orElseThrow();
+        assertThat(reject.getAnnotation(Transactional.class).propagation())
+                .isEqualTo(org.springframework.transaction.annotation.Propagation.MANDATORY);
+    }
+
+    @Test
+    @DisplayName("deadline job: the service is not @Transactional; one order per 10 s transaction; the gauge read read-only 5 s")
+    void deadlineBoundaries() throws Exception {
+        Class<?> service = com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class;
+        assertThat(service.getAnnotation(Transactional.class)).isNull();
+        assertThat(Arrays.stream(service.getDeclaredMethods()).map(m -> m.getAnnotation(Transactional.class)))
+                .allMatch(a -> a == null);
+        Class<?> t = com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class;
+        assertThat(t.getMethod("rejectOneOverdue", Set.class).getAnnotation(Transactional.class).timeout())
+                .isEqualTo(10);
+        Transactional gauge = t.getMethod("earliestAcceptDue").getAnnotation(Transactional.class);
+        assertThat(gauge.timeout()).isEqualTo(5);
+        assertThat(gauge.readOnly()).isTrue();
+    }
 }

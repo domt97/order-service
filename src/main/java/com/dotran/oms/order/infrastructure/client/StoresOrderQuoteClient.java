@@ -108,7 +108,9 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
                 .toList();
         return new QuoteResult.Ok(new OrderQuote(body.merchantStatus(), body.store().currency(), body.open(),
                 body.reasons(), skus, body.store().code(), body.store().timeZone(), body.localDate(),
-                body.store().maxOrdersPerDay()));
+                body.store().maxOrdersPerDay(),
+                // A missing flag means staff accept by hand: never accept an order without the store saying so.
+                Boolean.TRUE.equals(body.store().autoAcceptOrder()), body.store().preparationTimeMinutes()));
     }
 
     /** Refused, no route, or the connect timeout (a SocketTimeoutException whose message names the connect). */

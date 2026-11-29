@@ -2,6 +2,7 @@ package com.dotran.oms.order.application.repository;
 
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.OrderId;
+import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -41,5 +43,17 @@ class OrderTransitionTest {
         assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
                 StockState.CONFIRM_SENT).stockDueAt(Instant.now()).build())
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("storeDecision: a store decision always carries the store guard; a null store is refused")
+    void storeDecision() {
+        assertThatThrownBy(() -> OrderTransition.storeDecision(null)).isInstanceOf(NullPointerException.class);
+        StoreId store = StoreId.of(UUID.randomUUID());
+        OrderTransition t = OrderTransition.storeDecision(store).orderId(OrderId.of(UUID.randomUUID()))
+                .merchantId(MerchantId.of(UUID.randomUUID())).checkoutId(CheckoutId.of(UUID.randomUUID()))
+                .fromStatus(OrderStatus.PLACED).fromStock(StockState.CONFIRMED).toStatus(OrderStatus.ACCEPTED)
+                .toStock(StockState.CONFIRMED).now(Instant.now()).build();
+        assertThat(t.storeId()).isEqualTo(store);
     }
 }
