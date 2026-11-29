@@ -10,8 +10,10 @@ import com.dotran.oms.order.application.repository.OrderTransition;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.enums.StockState;
+import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.model.Checkout;
 import com.dotran.oms.order.domain.model.Order;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import com.dotran.oms.order.support.Orders;
 import com.dotran.oms.order.support.PostgresIT;
@@ -233,5 +235,74 @@ class OrderSqlIT extends PostgresIT {
         assertThat(after.status()).isEqualTo(OrderStatus.CANCELLED);
         assertThat(after.stockDueAt()).isEqualTo(now.plusSeconds(77));
         assertThat(after.stockAttempts()).isEqualTo(2);
+    }
+
+    /** Puts {@code o} where the store sees it: PLACED/CONFIRMED, confirmed now, deadline {@code due}. */
+    private void awaiting(Order o, Instant due) {
+        jdbc.update("UPDATE orders SET status = 'PLACED', stock_state = 'CONFIRMED', order_seq = 1, "
+                + "order_number = ?, confirmed_at = ?, accept_due_at = ? WHERE id = ?", "N-" + o.id().getValue(),
+                java.sql.Timestamp.from(now), java.sql.Timestamp.from(due), o.id().getValue());
+    }
+
+    @Test
+    @DisplayName("the acceptance snapshot round-trips; the other acceptance columns start empty")
+    void acceptanceSnapshot() {
+        Order auto = Orders.pending(checkout.id(), customer, merchant, UUID.randomUUID(), Acceptance.snapshot(true, 15),
+                now, Orders.line("CUP", "1000", 1));
+        tx.executeWithoutResult(s -> orders.insertAll(List.of(auto)));
+        assertThat(reload(auto).acceptance()).isEqualTo(new Acceptance(true, 15, null, null, null, null, null));
+        assertThat(reload(a).acceptance()).isEqualTo(Acceptance.manual());
+    }
+
+    @Test
+    @DisplayName("store accept: the store guard and the deadline guard (strictly after) each stop it; then it applies once")
+    void storeAcceptGuards() {
+        Instant due = now.plusSeconds(300);
+        awaiting(a, due);
+        java.util.function.Function<OrderTransition.OrderTransitionBuilder, OrderTransition> accept = b -> b
+                .acceptedAt(now).decidedAt(now).promisedReadyAt(now.plusSeconds(900)).actor("STORE")
+                .reason("STORE_ACCEPT").build();
+        OrderTransition.OrderTransitionBuilder base = move(a, OrderStatus.PLACED, StockState.CONFIRMED,
+                OrderStatus.ACCEPTED, StockState.CONFIRMED);
+        // another store of the same merchant
+        assertThat(apply(accept.apply(base.storeId(StoreId.of(storeB)).dueAfter(now)))).isFalse();
+        // the deadline is not after "now": at the deadline the window is closed
+        assertThat(apply(accept.apply(base.storeId(a.storeId()).dueAfter(due)))).isFalse();
+        assertThat(reload(a).status()).isEqualTo(OrderStatus.PLACED);
+
+        assertThat(apply(accept.apply(base.storeId(a.storeId()).dueAfter(now)))).isTrue();
+        assertThat(apply(accept.apply(base.storeId(a.storeId()).dueAfter(now)))).isFalse();
+        Order accepted = reload(a);
+        assertThat(accepted.status()).isEqualTo(OrderStatus.ACCEPTED);
+        assertThat(accepted.acceptance()).isEqualTo(new Acceptance(false, null, due, now, now.plusSeconds(900), now,
+                null));
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND from_status = 'PLACED' "
+                + "AND to_status = 'ACCEPTED' AND actor = 'STORE' AND reason = 'STORE_ACCEPT'", a.id().getValue()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("store reject from CONFIRMED: RELEASE_SENT with due time, restock and reason, reject reason, decided")
+    void storeReject() {
+        awaiting(a, now.plusSeconds(300));
+        assertThat(apply(move(a, OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.REJECTED,
+                StockState.RELEASE_SENT).stockDueAt(now.plusSeconds(150)).releaseRestock(true)
+                .releaseReason("STORE_REJECTED").rejectReason(StoreRejectReason.TOO_BUSY).decidedAt(now)
+                .storeId(a.storeId()).actor("STORE").reason("TOO_BUSY").build())).isTrue();
+        Order rejected = reload(a);
+        assertThat(rejected.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(rejected.stockState()).isEqualTo(StockState.RELEASE_SENT);
+        assertThat(rejected.stockDueAt()).isEqualTo(now.plusSeconds(150));
+        assertThat(rejected.stockAttempts()).isZero();
+        assertThat(rejected.releaseRestock()).isTrue();
+        assertThat(rejected.releaseReason()).isEqualTo("STORE_REJECTED");
+        assertThat(rejected.acceptance().rejectReason()).isEqualTo(StoreRejectReason.TOO_BUSY);
+        assertThat(rejected.acceptance().decidedAt()).isEqualTo(now);
+        // the RELEASED reply later keeps every decision field (COALESCE) and writes no history row
+        assertThat(apply(move(a, OrderStatus.REJECTED, StockState.RELEASE_SENT, OrderStatus.REJECTED,
+                StockState.RELEASED).build())).isTrue();
+        assertThat(reload(a).acceptance()).isEqualTo(rejected.acceptance());
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND to_status = 'REJECTED'",
+                a.id().getValue())).isEqualTo(1);
     }
 }

@@ -3,6 +3,7 @@ package com.dotran.oms.order.infrastructure.message;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.service.stock.InvalidStockReplyException;
 import com.dotran.oms.order.domain.model.Order;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.support.ContractSchemaFiles;
 import com.dotran.oms.order.support.PostgresIT;
 import com.dotran.oms.order.support.Sagas;
@@ -215,6 +216,65 @@ class StockReplyConsumersIT extends PostgresIT {
             assertThat(o.payload().get("reason").asText()).isEqualTo("STOCK_NOT_CONFIRMED");
         });
         assertThat(checkoutStatus()).isEqualTo("PLACED"); // the checkout stays placed; only B is cancelled
+    }
+
+    @Test
+    @DisplayName("Confirmed, manual store → PLACED/CONFIRMED, deadline = confirmed + 5 min, no decision, no history row, nothing sent")
+    void confirmedOpensWindow() throws Exception {
+        placeBoth();
+        int history = count("SELECT count(*) FROM order_transitions");
+        deliver(Sagas.confirmed(placed.order(storeA)));
+
+        assertThat(status(placed.order(storeA))).isEqualTo("PLACED/CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT accept_due_at - confirmed_at = INTERVAL '5 minutes' AND accepted_at IS "
+                + "NULL AND decided_at IS NULL AND promised_ready_at IS NULL AND reject_reason IS NULL FROM orders "
+                + "WHERE id = ?", Boolean.class, placed.order(storeA).id().getValue())).isTrue();
+        assertThat(count("SELECT count(*) FROM order_transitions")).isEqualTo(history);
+        assertThat(outbox()).isEmpty();
+        assertThat(slots(storeA)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Confirmed, auto-accept store → ACCEPTED/CONFIRMED in one step: accepted = decided = confirmed, ready = +15 min, one SYSTEM/AUTO_ACCEPT row; redelivery changes nothing")
+    void confirmedAutoAccepts() throws Exception {
+        UUID storeC = UUID.randomUUID();
+        UUID storeD = UUID.randomUUID(); // own stores: the manual checkout of setUp holds slots at A and B
+        placed = Sagas.place(transactions, customer, merchant,
+                store -> store.equals(storeC) ? Acceptance.snapshot(true, 15) : Acceptance.snapshot(true, null),
+                storeC, storeD);
+        deliver(Sagas.reserved(placed.order(storeC)));
+        deliver(Sagas.reserved(placed.order(storeD)));
+        outbox();
+        var accepted = registry.find("order.saga.acceptance.accepted").tag("actor", "SYSTEM").counter();
+        double before = accepted == null ? 0 : accepted.count();
+        String confirmedC = Sagas.confirmed(placed.order(storeC));
+        deliver(confirmedC);
+        deliver(Sagas.confirmed(placed.order(storeD)));
+
+        assertThat(status(placed.order(storeC))).isEqualTo("ACCEPTED/CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT accepted_at = confirmed_at AND decided_at = confirmed_at AND "
+                + "promised_ready_at - accepted_at = INTERVAL '15 minutes' AND accept_due_at IS NULL AND stock_due_at "
+                + "IS NULL FROM orders WHERE id = ?", Boolean.class, placed.order(storeC).id().getValue())).isTrue();
+        assertThat(jdbc.queryForObject("SELECT accepted_at IS NOT NULL AND promised_ready_at IS NULL FROM orders "
+                + "WHERE id = ?", Boolean.class, placed.order(storeD).id().getValue())).isTrue();
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND from_status = 'PLACED' AND "
+                + "to_status = 'ACCEPTED' AND actor = 'SYSTEM' AND reason = 'AUTO_ACCEPT'",
+                placed.order(storeC).id().getValue())).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND from_status IS NOT NULL",
+                placed.order(storeC).id().getValue())).isEqualTo(2); // PENDING→PLACED, PLACED→ACCEPTED
+        assertThat(outbox()).isEmpty();
+        assertThat(slots(storeC)).isEqualTo(1);
+        assertThat(registry.find("order.saga.acceptance.accepted").tag("actor", "SYSTEM").counter().count())
+                .isEqualTo(before + 2);
+
+        int history = count("SELECT count(*) FROM order_transitions");
+        deliver(confirmedC);                                                   // redelivered
+        deliver(Sagas.confirmationFailed(placed.order(storeC), "ORDER_CLOSED")); // late failure
+        assertThat(status(placed.order(storeC))).isEqualTo("ACCEPTED/CONFIRMED");
+        assertThat(count("SELECT count(*) FROM order_transitions")).isEqualTo(history);
+        assertThat(outbox()).isEmpty();
+        assertThat(registry.find("order.saga.acceptance.accepted").tag("actor", "SYSTEM").counter().count())
+                .isEqualTo(before + 2);
     }
 
     @Test

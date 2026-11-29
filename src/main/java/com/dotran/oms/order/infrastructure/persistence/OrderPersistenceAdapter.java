@@ -12,8 +12,10 @@ import com.dotran.oms.order.application.repository.OrderTransition;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
+import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.domain.model.OrderLine;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -55,16 +57,18 @@ public class OrderPersistenceAdapter implements OrderRepository {
             status, stock_state, reserve_rejection, reserve_expires_at, stock_due_at, stock_attempts, release_restock,
             release_reason, currency, items_total, delivery_quote_id, delivery_fee_amount, delivery_fee_currency,
             recipient_name, phone, line1, line2, ward, district, city, postal_code, country, placed_at, confirmed_at,
+            auto_accept, preparation_minutes, accept_due_at, accepted_at, promised_ready_at, decided_at, reject_reason,
             created_at, updated_at
             """;
     private static final String INSERT_ORDER = """
             INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, local_date, status,
                                 stock_state, stock_attempts, currency, items_total, delivery_quote_id, recipient_name,
-                                phone, line1, line2, ward, district, city, postal_code, country, created_at,
-                                updated_at)
+                                phone, line1, line2, ward, district, city, postal_code, country, auto_accept,
+                                preparation_minutes, created_at, updated_at)
             VALUES (:id, :checkoutId, :customerId, :merchantId, :storeId, :storeCode, :localDate, :status,
                     :stockState, 0, :currency, :itemsTotal, :deliveryQuoteId, :recipientName, :phone, :line1, :line2,
-                    :ward, :district, :city, :postalCode, :country, :createdAt, :updatedAt)
+                    :ward, :district, :city, :postalCode, :country, :autoAccept, :preparationMinutes, :createdAt,
+                    :updatedAt)
             """;
     private static final String INSERT_LINE = """
             INSERT INTO order_lines (id, order_id, cart_line_id, product_id, sku, product_name, sku_name, quantity,
@@ -85,6 +89,23 @@ public class OrderPersistenceAdapter implements OrderRepository {
             ORDER BY id
             """;
     private static final String LOCK_BY_CHECKOUT = BY_CHECKOUT + "FOR UPDATE\n";
+    private static final String LOCK_VISIBLE = "SELECT " + COLUMNS + """
+            FROM orders
+            WHERE id = :id AND merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
+            FOR UPDATE
+            """;
+    // The predicates of ix_orders_accept_due, as literals.
+    private static final String NEXT_OVERDUE = "SELECT " + COLUMNS + """
+            FROM orders
+            WHERE status = 'PLACED' AND stock_state = 'CONFIRMED' AND accept_due_at <= :now
+              AND confirmed_at IS NOT NULL AND NOT (id = ANY (CAST(:excluded AS uuid[])))
+            ORDER BY accept_due_at
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """;
+    private static final String EARLIEST_ACCEPT_DUE = """
+            SELECT min(accept_due_at) FROM orders WHERE status = 'PLACED' AND stock_state = 'CONFIRMED'
+            """;
     private static final String LINES = """
             SELECT id, order_id, cart_line_id, product_id, sku, product_name, sku_name, quantity, unit_price, currency,
                    line_total
@@ -105,9 +126,16 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 reserve_expires_at = COALESCE(CAST(:reserveExpiresAt AS timestamptz), reserve_expires_at),
                 release_restock = COALESCE(CAST(:releaseRestock AS boolean), release_restock),
                 release_reason = COALESCE(CAST(:releaseReason AS varchar), release_reason),
+                accept_due_at = COALESCE(CAST(:acceptDueAt AS timestamptz), accept_due_at),
+                accepted_at = COALESCE(CAST(:acceptedAt AS timestamptz), accepted_at),
+                promised_ready_at = COALESCE(CAST(:promisedReadyAt AS timestamptz), promised_ready_at),
+                decided_at = COALESCE(CAST(:decidedAt AS timestamptz), decided_at),
+                reject_reason = COALESCE(CAST(:rejectReason AS varchar), reject_reason),
                 updated_at = :now
             WHERE id = :id AND merchant_id = :merchantId AND checkout_id = :checkoutId
               AND status = :fromStatus AND stock_state = :fromStock
+              AND (CAST(:storeId AS uuid) IS NULL OR store_id = CAST(:storeId AS uuid))
+              AND (CAST(:dueAfter AS timestamptz) IS NULL OR accept_due_at > CAST(:dueAfter AS timestamptz))
             """;
     private static final String DUE = "SELECT " + COLUMNS + """
             FROM orders
@@ -167,6 +195,14 @@ public class OrderPersistenceAdapter implements OrderRepository {
     }
 
     @Override
+    public Optional<Order> lockVisible(OrderId id, MerchantId merchantId, StoreId storeId) {
+        return withLines(jdbc.query(LOCK_VISIBLE, new MapSqlParameterSource()
+                .addValue("id", id.getValue())
+                .addValue("merchantId", merchantId.getValue())
+                .addValue("storeId", storeId.getValue()), (rs, i) -> row(rs))).stream().findFirst();
+    }
+
+    @Override
     public List<Order> findByCheckout(CheckoutId checkoutId, CustomerId customerId) {
         return withLines(jdbc.query(BY_CHECKOUT, byCheckout(checkoutId, customerId), (rs, i) -> row(rs)));
     }
@@ -197,6 +233,13 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("reserveExpiresAt", offset(t.reserveExpiresAt()))
                 .addValue("releaseRestock", t.releaseRestock())
                 .addValue("releaseReason", t.releaseReason())
+                .addValue("acceptDueAt", offset(t.acceptDueAt()))
+                .addValue("acceptedAt", offset(t.acceptedAt()))
+                .addValue("promisedReadyAt", offset(t.promisedReadyAt()))
+                .addValue("decidedAt", offset(t.decidedAt()))
+                .addValue("rejectReason", t.rejectReason() == null ? null : t.rejectReason().name())
+                .addValue("storeId", t.storeId() == null ? null : t.storeId().getValue())
+                .addValue("dueAfter", offset(t.dueAfter()))
                 .addValue("now", offset(t.now())));
         if (rows == 1 && t.fromStatus() != t.toStatus()) {
             jdbc.update(INSERT_HISTORY, history(t.orderId(), t.fromStatus(), t.toStatus(), t.actor(), t.reason(),
@@ -211,6 +254,19 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("now", offset(now))
                 .addValue("limit", limit)
                 .addValue("excluded", uuidArray(excluded)), (rs, i) -> row(rs)));
+    }
+
+    @Override
+    public Optional<Order> lockNextOverdue(Instant now, Set<UUID> excluded) {
+        return withLines(jdbc.query(NEXT_OVERDUE, new MapSqlParameterSource()
+                .addValue("now", offset(now))
+                .addValue("excluded", uuidArray(excluded)), (rs, i) -> row(rs))).stream().findFirst();
+    }
+
+    @Override
+    public Optional<Instant> earliestAcceptDue() {
+        return Optional.ofNullable(instant(jdbc.queryForObject(EARLIEST_ACCEPT_DUE, new MapSqlParameterSource(),
+                OffsetDateTime.class)));
     }
 
     @Override
@@ -264,6 +320,8 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("city", d.city())
                 .addValue("postalCode", d.postalCode())
                 .addValue("country", d.country())
+                .addValue("autoAccept", o.acceptance().autoAccept())
+                .addValue("preparationMinutes", o.acceptance().preparationMinutes())
                 .addValue("createdAt", offset(o.createdAt()))
                 .addValue("updatedAt", offset(o.updatedAt()));
     }
@@ -346,12 +404,20 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 rs.getString("city"), rs.getString("postal_code"), rs.getString("country"));
         Instant placedAt = instant(rs.getObject("placed_at", OffsetDateTime.class));
         Instant confirmedAt = instant(rs.getObject("confirmed_at", OffsetDateTime.class));
+        String rejectReason = rs.getString("reject_reason");
+        Acceptance acceptance = new Acceptance(rs.getBoolean("auto_accept"),
+                rs.getObject("preparation_minutes", Integer.class),
+                instant(rs.getObject("accept_due_at", OffsetDateTime.class)),
+                instant(rs.getObject("accepted_at", OffsetDateTime.class)),
+                instant(rs.getObject("promised_ready_at", OffsetDateTime.class)),
+                instant(rs.getObject("decided_at", OffsetDateTime.class)),
+                rejectReason == null ? null : StoreRejectReason.valueOf(rejectReason));
         Instant createdAt = instant(rs.getObject("created_at", OffsetDateTime.class));
         Instant updatedAt = instant(rs.getObject("updated_at", OffsetDateTime.class));
         return new Row(id, lines -> new Order(OrderId.of(id), checkoutId, customerId, merchantId, storeId, storeCode,
                 localDate, seq, number, status, stock, rejection, reserveExpiresAt, stockDueAt, attempts, restock,
                 releaseReason, currency, itemsTotal, quoteId, feeAmount, feeCurrency, delivery, lines, placedAt,
-                confirmedAt, createdAt, updatedAt));
+                confirmedAt, acceptance, createdAt, updatedAt));
     }
 
     private record Row(UUID id, Function<List<OrderLine>, Order> build) {

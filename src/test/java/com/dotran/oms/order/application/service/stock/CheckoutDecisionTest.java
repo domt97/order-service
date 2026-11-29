@@ -40,7 +40,8 @@ class CheckoutDecisionTest {
         return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
                 o.localDate(), null, null, o.status(), state, rejection, null,
                 state.requiresDueTime() ? Instant.EPOCH : null, 0, null, null, o.currency(), o.itemsTotal(),
-                o.deliveryQuoteId(), null, null, o.delivery(), o.lines(), null, null, o.createdAt(), o.updatedAt());
+                o.deliveryQuoteId(), null, null, o.delivery(), o.lines(), null, null, o.acceptance(), o.createdAt(),
+                o.updatedAt());
     }
 
     private static StockReplyCmd rejected(String orderReason, StockReplyCmd.Line... lines) {

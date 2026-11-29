@@ -87,6 +87,16 @@ class StoresOrderQuoteClientTest {
                     exchange.close();
                     return;
                 }
+                case "auto-accept" -> {
+                    status = 200;
+                    body = OK_BODY.formatted(store, product).replace("\"maxOrdersPerDay\":40}",
+                            "\"maxOrdersPerDay\":40,\"autoAcceptOrder\":true,\"preparationTimeMinutes\":15}");
+                }
+                case "null-settings" -> {
+                    status = 200;
+                    body = OK_BODY.formatted(store, product).replace("\"maxOrdersPerDay\":40}",
+                            "\"maxOrdersPerDay\":40,\"autoAcceptOrder\":null,\"preparationTimeMinutes\":null}");
+                }
                 case "slow" -> {
                     sleep(2_000);
                     status = 200;
@@ -169,6 +179,24 @@ class StoresOrderQuoteClientTest {
             });
         });
         assertThat(requestIds.get(store.toString())).isEqualTo(requestId);
+    }
+
+    @Test
+    @DisplayName("the store's acceptance settings: read when sent; absent or null → accept by hand, no preparation time")
+    void acceptanceSettings() {
+        var client = client(Duration.ofSeconds(3));
+        assertThat(client.quote(MERCHANT, storeWith("auto-accept"), List.of("TS-M"), Duration.ofSeconds(20)))
+                .isInstanceOfSatisfying(QuoteResult.Ok.class, ok -> {
+                    assertThat(ok.quote().autoAcceptOrder()).isTrue();
+                    assertThat(ok.quote().preparationTimeMinutes()).isEqualTo(15);
+                });
+        for (String behaviour : List.of("ok", "null-settings")) {
+            assertThat(client.quote(MERCHANT, storeWith(behaviour), List.of("TS-M"), Duration.ofSeconds(20)))
+                    .as(behaviour).isInstanceOfSatisfying(QuoteResult.Ok.class, ok -> {
+                        assertThat(ok.quote().autoAcceptOrder()).isFalse();
+                        assertThat(ok.quote().preparationTimeMinutes()).isNull();
+                    });
+        }
     }
 
     @Test

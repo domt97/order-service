@@ -28,7 +28,7 @@ class QuoteReasonMapperTest {
     }
 
     private static QuoteResult ok(String merchant, boolean open, List<String> reasons, OrderQuote.SkuQuote... skus) {
-        return new QuoteResult.Ok(new OrderQuote(merchant, "VND", open, reasons, List.of(skus), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null));
+        return new QuoteResult.Ok(new OrderQuote(merchant, "VND", open, reasons, List.of(skus), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
     }
 
     private List<RejectionCode> codes(QuoteResult result) {
@@ -86,7 +86,7 @@ class QuoteReasonMapperTest {
     void currency() {
         assertThat(codes(ok("ACTIVE", true, List.of(), new OrderQuote.SkuQuote("A", true, PRODUCT, "ACTIVE",
                 "ACTIVE", "USD", "Tee", "M", new java.math.BigDecimal("25000"))))).containsExactly(RejectionCode.CURRENCY_MISMATCH);
-        assertThat(codes(new QuoteResult.Ok(new OrderQuote("ACTIVE", null, true, List.of(), List.of(sku("A")), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null))))
+        assertThat(codes(new QuoteResult.Ok(new OrderQuote("ACTIVE", null, true, List.of(), List.of(sku("A")), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null))))
                 .containsExactly(RejectionCode.CURRENCY_MISMATCH);
     }
 
@@ -103,7 +103,7 @@ class QuoteReasonMapperTest {
 
     private static QuoteResult quote(String currency, String code, java.time.LocalDate day, OrderQuote.SkuQuote sku) {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", currency, true, List.of(), List.of(sku), code,
-                "Asia/Ho_Chi_Minh", day, null));
+                "Asia/Ho_Chi_Minh", day, null, false, null));
     }
 
     private static OrderQuote.SkuQuote priced(String currency, String price, String name) {

@@ -12,14 +12,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StockStateTest {
 
     @Test
-    @DisplayName("allowed moves, incl. RESERVE_SENT → RELEASE_SENT (reserve timeout); every other move is refused")
+    @DisplayName("allowed moves, incl. RESERVE_SENT → RELEASE_SENT (reserve timeout) and CONFIRMED → RELEASE_SENT (store reject); every other move is refused")
     void matrix() {
         assertMoves(RESERVE_SENT, RESERVED, RESERVE_REJECTED, RELEASE_SENT);
         assertMoves(RESERVED, CONFIRM_SENT, RELEASE_SENT);
         assertMoves(CONFIRM_SENT, CONFIRMED, RELEASE_SENT);
         assertMoves(RELEASE_SENT, RELEASED);
         assertMoves(RESERVE_REJECTED);
-        assertMoves(CONFIRMED);
+        assertMoves(CONFIRMED, RELEASE_SENT);
         assertMoves(RELEASED);
     }
 

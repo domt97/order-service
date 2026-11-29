@@ -7,6 +7,9 @@ import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
+import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
+import com.dotran.oms.order.domain.enums.StoreRejectReason;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -55,5 +58,88 @@ class OrderTest {
                 StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(), DELIVERY,
                 List.of(line("1", 1)), Instant.EPOCH);
         assertThat(o.toString()).doesNotContain("Nguyen", "0901234567", "Le Loi", "Ho Chi Minh");
+    }
+
+    private static final Instant DUE = Instant.parse("2026-11-26T10:05:00Z");
+
+    /** An order the store could see (confirmed), in the given state and with the given store reject reason. */
+    private static Order seen(OrderStatus status, StockState stock, StoreRejectReason reason) {
+        Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
+                StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26), "VND", UUID.randomUUID(), DELIVERY,
+                List.of(line("1", 1)), Instant.EPOCH);
+        Acceptance acceptance = new Acceptance(false, null, DUE, null, null, null, reason);
+        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+                o.localDate(), 1, "HCM01-261126-0001", status, stock, null, null,
+                stock.requiresDueTime() ? DUE : null, 0, null, null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(),
+                null, null, o.delivery(), o.lines(), Instant.EPOCH, DUE.minusSeconds(300), acceptance, Instant.EPOCH,
+                Instant.EPOCH);
+    }
+
+    @Test
+    @DisplayName("pending keeps the acceptance snapshot; the short form is a manual store without preparation time")
+    void pendingSnapshot() {
+        Order auto = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()),
+                MerchantId.of(UUID.randomUUID()), StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26),
+                "VND", UUID.randomUUID(), DELIVERY, List.of(line("1", 1)), Acceptance.snapshot(true, 15),
+                Instant.EPOCH);
+        assertThat(auto.acceptance()).isEqualTo(new Acceptance(true, 15, null, null, null, null, null));
+        Order manual = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()),
+                MerchantId.of(UUID.randomUUID()), StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26),
+                "VND", UUID.randomUUID(), DELIVERY, List.of(line("1", 1)), Instant.EPOCH);
+        assertThat(manual.acceptance()).isEqualTo(Acceptance.manual());
+        assertThat(manual.visibleToStore()).isFalse();
+    }
+
+    @Test
+    @DisplayName("accept: only strictly before the deadline; at or after it the window is closed")
+    void acceptDeadline() {
+        Order waiting = seen(OrderStatus.PLACED, StockState.CONFIRMED, null);
+        assertThat(waiting.visibleToStore()).isTrue();
+        assertThat(waiting.awaitingStore()).isTrue();
+        assertThat(waiting.acceptCheck(DUE.minusMillis(1))).isEqualTo(StoreDecisionCheck.APPLY);
+        assertThat(waiting.acceptCheck(DUE)).isEqualTo(StoreDecisionCheck.WINDOW_CLOSED);
+        assertThat(waiting.acceptCheck(DUE.plusSeconds(1))).isEqualTo(StoreDecisionCheck.WINDOW_CLOSED);
+    }
+
+    @Test
+    @DisplayName("accept of a waiting order without a deadline (written by V3 code) is refused as window closed")
+    void acceptWithoutDeadline() {
+        Order o = seen(OrderStatus.PLACED, StockState.CONFIRMED, null);
+        Order noDue = new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+                o.localDate(), o.orderSeq(), o.orderNumber(), o.status(), o.stockState(), null, null, null, 0, null,
+                null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(), null, null, o.delivery(), o.lines(),
+                o.placedAt(), o.confirmedAt(), Acceptance.manual(), o.createdAt(), o.updatedAt());
+        assertThat(noDue.acceptCheck(Instant.EPOCH)).isEqualTo(StoreDecisionCheck.WINDOW_CLOSED);
+    }
+
+    @Test
+    @DisplayName("accept and reject after a decision: repeat → ALREADY_DONE, the opposite or a timeout → refused")
+    void decided() {
+        Order accepted = seen(OrderStatus.ACCEPTED, StockState.CONFIRMED, null);
+        assertThat(accepted.acceptCheck(DUE)).isEqualTo(StoreDecisionCheck.ALREADY_DONE);
+        assertThat(accepted.rejectCheck()).isEqualTo(StoreDecisionCheck.ACCEPTED);
+
+        Order byStaff = seen(OrderStatus.REJECTED, StockState.RELEASE_SENT, StoreRejectReason.TOO_BUSY);
+        assertThat(byStaff.rejectCheck()).isEqualTo(StoreDecisionCheck.ALREADY_DONE);
+        assertThat(byStaff.acceptCheck(Instant.EPOCH)).isEqualTo(StoreDecisionCheck.REJECTED_BY_STORE);
+
+        Order timedOut = seen(OrderStatus.REJECTED, StockState.RELEASED, StoreRejectReason.ACCEPT_TIMEOUT);
+        assertThat(timedOut.rejectCheck()).isEqualTo(StoreDecisionCheck.WINDOW_CLOSED);
+        assertThat(timedOut.acceptCheck(Instant.EPOCH)).isEqualTo(StoreDecisionCheck.WINDOW_CLOSED);
+    }
+
+    @Test
+    @DisplayName("reject: allowed while waiting, also after the deadline (before the job); other states are refused")
+    void rejectStates() {
+        assertThat(seen(OrderStatus.PLACED, StockState.CONFIRMED, null).rejectCheck())
+                .isEqualTo(StoreDecisionCheck.APPLY);
+        assertThat(seen(OrderStatus.PLACED, StockState.CONFIRM_SENT, null).rejectCheck())
+                .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
+        assertThat(seen(OrderStatus.PLACED, StockState.CONFIRM_SENT, null).acceptCheck(Instant.EPOCH))
+                .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
+        assertThat(seen(OrderStatus.REJECTED, StockState.RELEASE_SENT, null).rejectCheck())
+                .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
+        assertThat(seen(OrderStatus.CANCELLED, StockState.RELEASE_SENT, null).acceptCheck(Instant.EPOCH))
+                .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
     }
 }

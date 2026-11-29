@@ -1,0 +1,31 @@
+package com.dotran.oms.order.infrastructure.rest.dto.response;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/** An order as its store sees it. No customer or delivery data (decision Q-E, BR-ORD-15). */
+public record StoreOrderResponse(
+        UUID id,
+        String orderNumber,
+        @Schema(allowableValues = {"PLACED", "ACCEPTED", "REJECTED", "CANCELLED"}) String status,
+        Instant placedAt,
+        @Schema(description = "When the stock was confirmed: the order became visible to the store") Instant confirmedAt,
+        @Schema(description = "Accept before this; null for an auto-accepted order, kept after a decision")
+        Instant acceptDueAt,
+        Instant acceptedAt,
+        @Schema(description = "acceptedAt + the store's preparation time; null without one") Instant promisedReadyAt,
+        @Schema(allowableValues = {"OUT_OF_STOCK", "TOO_BUSY", "STORE_CLOSING", "OTHER", "ACCEPT_TIMEOUT"})
+        String rejectReason,
+        String currency,
+        BigDecimal itemsTotal,
+        @Schema(description = "Null until delivery quotes exist") BigDecimal deliveryFee,
+        List<Line> lines) {
+
+    public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,
+                       BigDecimal lineTotal) {
+    }
+}

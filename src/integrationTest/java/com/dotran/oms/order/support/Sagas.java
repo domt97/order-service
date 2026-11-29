@@ -4,6 +4,7 @@ import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.domain.model.Checkout;
 import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.domain.model.OrderLine;
+import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.PlacementPlan;
 import com.dotran.oms.order.domain.valueobject.StoreOrder;
 import com.dotran.oms.order.infrastructure.message.StockReplyConsumers;
@@ -26,9 +27,15 @@ public final class Sagas {
     }
 
     public static Placed place(CheckoutTransactions transactions, UUID customer, UUID merchant, UUID... stores) {
+        return place(transactions, customer, merchant, store -> Acceptance.manual(), stores);
+    }
+
+    /** {@link #place} with each store's acceptance settings (auto-accept, preparation time). */
+    public static Placed place(CheckoutTransactions transactions, UUID customer, UUID merchant,
+                               java.util.function.Function<UUID, Acceptance> acceptance, UUID... stores) {
         Checkout checkout = Orders.pendingCheckout(customer, Orders.now());
         List<StoreOrder> storeOrders = java.util.Arrays.stream(stores).map(store -> new StoreOrder(Orders.pending(
-                checkout.id(), customer, merchant, store, checkout.createdAt(),
+                checkout.id(), customer, merchant, store, acceptance.apply(store), checkout.createdAt(),
                 Orders.line("TS-M", "10000", 2), Orders.line("TS-L", "12000", 1)), null)).toList();
         PlacementPlan plan = new PlacementPlan(checkout, storeOrders);
         transactions.place(plan, checkout.createdAt());

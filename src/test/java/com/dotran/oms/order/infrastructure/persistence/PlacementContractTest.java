@@ -58,7 +58,7 @@ class PlacementContractTest {
                 o.localDate(), 1, number, com.dotran.oms.order.domain.enums.OrderStatus.PLACED,
                 com.dotran.oms.order.domain.enums.StockState.CONFIRM_SENT, null, null, NOW.plusSeconds(150), 0, null,
                 null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(), null, null, o.delivery(), o.lines(), NOW,
-                null, o.createdAt(), NOW);
+                null, o.acceptance(), o.createdAt(), NOW);
     }
 
     @Test

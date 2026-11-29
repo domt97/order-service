@@ -27,7 +27,7 @@ public class PlaceCheckoutListenerConfig {
 
     @EventListener(ApplicationReadyEvent.class)
     public void warnGoLiveGatesPending() {
-        log.warn("PlaceCheckout listener is ON, but acceptance, cancel and delivery are not built yet: a placed order "
-                + "keeps its stock sold and nothing can accept or cancel it. Use only for local tests.");
+        log.warn("PlaceCheckout listener is ON, but cancel and delivery are not built yet: an accepted order keeps "
+                + "its stock sold and nothing can cancel it. Use only for local tests.");
     }
 }

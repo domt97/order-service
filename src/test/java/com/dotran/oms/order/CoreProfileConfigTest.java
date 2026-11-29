@@ -1,5 +1,6 @@
 package com.dotran.oms.order;
 
+import com.dotran.oms.core.logging.MdcProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
@@ -60,13 +61,41 @@ class CoreProfileConfigTest {
     }
 
     @Test
-    @DisplayName("pool 15, scheduler pool 2 (one per job), actuator exposes health and metrics only")
+    @DisplayName("pool 20, scheduler pool 3 (one per job), actuator exposes health and metrics only")
     void poolsAndActuator() {
         runner.run(context -> {
             Environment env = context.getEnvironment();
-            assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("15");
-            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("2");
+            assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("20");
+            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("3");
             assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
+        });
+    }
+
+    @Test
+    @DisplayName("MDC: orderId from the path, as a UUID, next to oms-core's defaults; the configuration passes oms-core's startup check")
+    void mdcOrderId() {
+        runner.withConfiguration(org.springframework.boot.autoconfigure.AutoConfigurations.of(
+                        org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration.class))
+                .withUserConfiguration(MdcProperties.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            MdcProperties mdc = context.getBean(MdcProperties.class);
+            MdcProperties.Field orderId = mdc.getFields().get("orderId");
+            assertThat(orderId.getFormat()).isEqualTo(MdcProperties.Format.UUID);
+            assertThat(orderId.getSources()).containsExactly(MdcProperties.Source.PATH);
+            assertThat(mdc.getFields()).containsKeys("merchantId", "storeId");
+        });
+    }
+
+    @Test
+    @DisplayName("acceptance: window 5 min; deadline job on, every 10 s, 50 orders, 5 s budget")
+    void acceptance() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("app.acceptance.window")).isEqualTo("PT5M");
+            assertThat(env.getProperty("app.acceptance.job.enabled")).isEqualTo("true");
+            assertThat(env.getProperty("app.acceptance.job.delay")).isEqualTo("PT10S");
+            assertThat(env.getProperty("app.acceptance.job.batch-size")).isEqualTo("50");
+            assertThat(env.getProperty("app.acceptance.job.run-budget")).isEqualTo("PT5S");
         });
     }
 }

@@ -9,11 +9,12 @@ import java.util.UUID;
  * What order-service reads from stores-service's order-quote (oms-workspace integration.md, *order-quote*). Statuses stay
  * strings: they are stores-service's vocabulary, mapped by {@code QuoteReasonMapper}. The placement fields (code, local
  * day, daily cap, names, prices) are snapshotted onto the orders; {@code localDate} is null when the store's time zone
- * cannot be read.
+ * cannot be read. {@code autoAcceptOrder} and {@code preparationTimeMinutes} (null when the store has none) are the
+ * store's acceptance settings, copied onto the order (BR-STO-05, BR-STO-08, decision Q-D).
  */
 public record OrderQuote(String merchantStatus, String storeCurrency, boolean open, List<String> reasons,
                          List<SkuQuote> skus, String storeCode, String timeZone, LocalDate localDate,
-                         Integer maxOrdersPerDay) {
+                         Integer maxOrdersPerDay, boolean autoAcceptOrder, Integer preparationTimeMinutes) {
 
     public OrderQuote {
         reasons = reasons == null ? List.of() : List.copyOf(reasons);

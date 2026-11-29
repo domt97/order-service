@@ -168,7 +168,7 @@ class OrderPiiErrorIT extends PostgresIT {
         Order negative = new Order(base.id(), base.checkoutId(), base.customerId(), base.merchantId(), base.storeId(),
                 base.storeCode(), base.localDate(), null, null, base.status(), base.stockState(), null, null, null, 0,
                 null, null, base.currency(), BigDecimal.valueOf(-1), base.deliveryQuoteId(), null, null,
-                base.delivery(), base.lines(), null, null, now, now);
+                base.delivery(), base.lines(), null, null, base.acceptance(), now, now);
 
         Throwable failure = catchThrowable(() -> inTx(() -> {
             orders.insertAll(List.of(ok, negative));
@@ -198,5 +198,61 @@ class OrderPiiErrorIT extends PostgresIT {
         for (String value : PII) {
             assertThat(text).doesNotContain(value);
         }
+    }
+
+    @Autowired
+    private com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase acceptOrder;
+
+    @Autowired
+    private com.dotran.oms.order.application.usecase.order.RejectOrderUseCase rejectOrder;
+
+    /** An order waiting for its store, inserted through the adapter (delivery data included). */
+    private Order awaiting() {
+        Checkout c = checkout();
+        Order o = Orders.pending(c.id(), customer, merchant, UUID.randomUUID(), c.createdAt(),
+                Orders.line("A", "1000", 1));
+        inTx(() -> {
+            orders.insertAll(List.of(o));
+            return null;
+        });
+        jdbc.update("UPDATE orders SET status = 'PLACED', stock_state = 'CONFIRMED', order_seq = 1, order_number = 'N1', "
+                + "confirmed_at = now(), accept_due_at = now() + INTERVAL '5 minutes' WHERE id = ?", o.id().getValue());
+        return o;
+    }
+
+    @Test
+    @DisplayName("store accept and reject failing a CHECK on the orders UPDATE (23514): no delivery data; positive control on a plain connection")
+    void storeDecisions() throws Exception {
+        Order a = awaiting();
+        Order r = awaiting();
+        // Temporary constraints that refuse the decided states (NOT VALID: existing rows are not checked).
+        jdbc.execute("ALTER TABLE orders ADD CONSTRAINT ck_pii_it CHECK (status NOT IN ('ACCEPTED', 'REJECTED')) "
+                + "NOT VALID");
+        try {
+            try (Connection conn = plainConnection(); PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE orders SET status = 'ACCEPTED' WHERE id = ?")) {
+                ps.setObject(1, a.id().getValue());
+                Throwable control = catchThrowable(ps::executeUpdate);
+                assertThat(sqlStates(control)).contains("23514");
+                assertThat(render(control)).contains(Orders.DELIVERY.phone());
+            }
+            var aRef = new com.dotran.oms.order.application.command.order.StoreOrderRef(a.merchantId(), a.storeId(),
+                    a.id());
+            var rRef = new com.dotran.oms.order.application.command.order.StoreOrderRef(r.merchantId(), r.storeId(),
+                    r.id());
+            for (Throwable failure : List.of(catchThrowable(() -> acceptOrder.accept(aRef)),
+                    catchThrowable(() -> rejectOrder.reject(rRef, "OTHER")))) {
+                assertThat(failure).isNotNull();
+                assertThat(sqlStates(failure)).contains("23514");
+                String text = render(failure);
+                for (String value : PII) {
+                    assertThat(text).doesNotContain(value);
+                }
+            }
+        } finally {
+            jdbc.execute("ALTER TABLE orders DROP CONSTRAINT ck_pii_it");
+        }
+        assertThat(count("SELECT count(*) FROM orders WHERE status = 'PLACED' AND stock_state = 'CONFIRMED'"))
+                .isEqualTo(2);
     }
 }
