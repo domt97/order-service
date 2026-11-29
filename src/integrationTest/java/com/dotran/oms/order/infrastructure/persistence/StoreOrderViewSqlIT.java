@@ -70,10 +70,13 @@ class StoreOrderViewSqlIT extends PostgresIT {
 
     private UUID decided(String status, Instant decidedAt) {
         Order o = order();
-        jdbc.update("UPDATE orders SET status = ?, stock_state = 'CONFIRMED', order_seq = 1, order_number = ?, "
-                + "confirmed_at = ?, accept_due_at = ?, accepted_at = ?, decided_at = ? WHERE id = ?", status,
+        jdbc.update("UPDATE orders SET status = ?, stock_state = ?, order_seq = 1, order_number = ?, "
+                + "confirmed_at = ?, accept_due_at = ?, decided_at = ?, "
+                + "accepted_at = CAST(? AS timestamptz), reject_reason = CAST(? AS varchar) WHERE id = ?", status,
+                "REJECTED".equals(status) ? "RELEASED" : "CONFIRMED",
                 "N-" + o.id().getValue(), Timestamp.from(now), Timestamp.from(now.plusSeconds(300)),
-                Timestamp.from(decidedAt), Timestamp.from(decidedAt), o.id().getValue());
+                Timestamp.from(decidedAt), "ACCEPTED".equals(status) ? Timestamp.from(decidedAt) : null,
+                "REJECTED".equals(status) ? "TOO_BUSY" : null, o.id().getValue());
         return o.id().getValue();
     }
 

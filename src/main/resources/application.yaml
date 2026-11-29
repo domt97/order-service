@@ -72,8 +72,7 @@ app:
   kafka:
     place-checkout:
       # Off until the go-live gates ship (D1: cancel, delivery quotes, by-key/expire, cart-service; acceptance is
-      # built): an accepted order holds its stock sold and nothing can cancel it yet. Also off until V4 runs on every
-      # instance (rows written by pre-V4 code have no accept deadline).
+      # built): an accepted order holds its stock sold and nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener): worst case per record = lookup (Hikari wait 20 s) + quoting
       # <= quote-budget (20 s) + placement transaction (20 s wait + 10 s) + DailyCapReached -> outcome transaction

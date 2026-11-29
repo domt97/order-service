@@ -47,9 +47,8 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
             merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
             """;
     private static final String FIND = "SELECT " + COLUMNS + "FROM orders WHERE id = :id AND " + SCOPE;
-    // accept_due_at IS NOT NULL: a row written by pre-V4 code during the rollout has none until V5 backfills it.
     private static final String AWAITING = "SELECT " + COLUMNS + "FROM orders WHERE " + SCOPE + """
-              AND status = 'PLACED' AND stock_state = 'CONFIRMED' AND accept_due_at IS NOT NULL
+              AND status = 'PLACED' AND stock_state = 'CONFIRMED'
             """;
     private static final String AWAITING_FIRST = AWAITING + "ORDER BY accept_due_at, id LIMIT :limit";
     static final String AWAITING_NEXT = AWAITING + """
