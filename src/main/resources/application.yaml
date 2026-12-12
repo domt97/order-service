@@ -19,8 +19,8 @@ spring:
     password: ${DB_PASSWORD:postgres}
 
     hikari:
-      # 20: up to 6 listener threads (PlaceCheckout + 5 replies) and 3 job threads each hold one connection at a time,
-      # plus the store's REST calls (one short transaction each) and headroom.
+      # 20: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 3 job threads each hold one
+      # connection at a time, plus the store's REST calls (one short transaction each) and headroom.
       maximum-pool-size: 20
       minimum-idle: 5
       idle-timeout: 30000
@@ -85,7 +85,15 @@ app:
       # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 10 s transaction per record
       # = 5 x 30 s = 150 s, + 60 s backoff = 210 s < max.poll.interval.ms (300 s). Re-check when one changes.
       enabled: ${STOCK_REPLIES_ENABLED:true}
-    # Replication factor of the dead-letter topics (PlaceCheckout.DLT, the stock-reply DLTs); 3 in production.
+    merchant-members:
+      # stores-service's membership snapshots into the store_access projection (ADR 0008): on. false freezes the
+      # projection (startup WARN): new members are refused and revocations never apply. Also gates
+      # MerchantMemberChanged.DLT. A lock, statement or transaction timeout is retried without limit on this topic.
+      # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 5 s transaction per record
+      # = 5 x 25 s = 125 s, + 60 s backoff = 185 s < max.poll.interval.ms (300 s). Re-check when one changes.
+      enabled: ${MERCHANT_MEMBERS_ENABLED:true}
+    # Replication factor of the dead-letter topics (PlaceCheckout.DLT, the stock-reply DLTs, MerchantMemberChanged.DLT);
+    # 3 in production.
     dlt-replicas: ${KAFKA_DLT_REPLICAS:1}
   checkout:
     # ADR 0007: no checkout for the key and requestedAt older than this -> STALE (shorter than the 15-min stock hold).

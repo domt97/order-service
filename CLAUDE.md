@@ -23,9 +23,13 @@ numbers, or `CheckoutRejected` with every reason. A confirmed order then waits f
 staff accept or reject it over REST, and a job rejects it after the 5-minute window. Three jobs: reserve timeout, the
 re-send of open Confirm/Release, the accept deadline. Planned: cancel, the mock delivery partner, COD reconciliation,
 `by-key/expire`, delivery quotes (the delivery fee stays null until then, D2).
+It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
+`MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); the store access check that
+reads it comes with Spring Security (rollout step 6), until then nothing reads it.
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
-`orders` (V4; their CHECKs V5). Port **8068**.
+`orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable; nothing writes it
+yet). Port **8068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
@@ -120,15 +124,33 @@ Reasons are distinct and sorted (store, SKU, code).
 - **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
+### Store access projection (ADR 0008)
+- **One row per member, never deleted** (`store_access`): `user_id` (IdP subject), `merchant_id`, role, `all_stores`,
+  `store_ids` (≤ 100), `active`, `version`. A REMOVED member keeps its row (inactive, no stores): its version is what
+  stops an older ACTIVE snapshot (new group, replay, republish) from restoring access.
+- **Consumer** (`MerchantMemberChangedConsumer`, group `order-merchant-member-changed`) → `MerchantMemberMapping`
+  (JSON types checked, no coercion; ids with `LogSanitizer.isUuid`; record key = memberId) → `MemberSnapshotCmd` (shape:
+  ACTIVE OWNER ⇔ `allStores`, then no stores; REMOVED is never refused for its shape and is stored without stores) →
+  `StoreAccessService` (one 5 s transaction, lock 2 s, statement 3 s): `INSERT … ON CONFLICT (member_id) DO UPDATE …
+  WHERE stored.version < new AND same merchant AND same user`; 0 rows → the row (still locked) is compared: another
+  merchant or user → `MemberSnapshotMismatchException` (DLT), else SKIPPED. A second member id for the same (user,
+  merchant) → 23505 (DLT).
+- **Errors**: contract violations, mismatch and 23505 go to `MerchantMemberChanged.DLT` at once (shared with
+  inventory-service; a replay filters on `kafka_dlt-original-consumer-group`). A lock, statement or transaction timeout
+  is retried **without limit** on this topic only (a dead-lettered revocation would leave access open); see Pitfalls.
+- The member's user id is never put in the MDC (`userId` means the signed-in actor), a log line or an exception message.
+
 ### Metrics and alerts
-Micrometer, prefix `order.saga.`, on `/actuator/metrics`. Tags never carry an id. There is no alert backend yet; define
-these with it: oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
+Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics`. Tags never
+carry an id. There is no alert backend yet; define these with it: any record in `MerchantMemberChanged.DLT`;
+`order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
 reset by a clean run, not a time window: with the database down each aborted run takes ~30 s); any
 `counter.giveback.missed`; `acceptance.oldest.overdue.seconds` > 60 (the deadline job is stuck or switched off, so
 stock stays held). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
-`acceptance.rejected{actor,reason}` show the decisions.
+`acceptance.rejected{actor,reason}` show the decisions; `order.access.projection.applied` and `.skipped` (after commit)
+and `.failed{kind=TRANSIENT|CONNECTION|OTHER}` (each failed delivery attempt) show the projection.
 
 ## Layout (`com.dotran.oms.order`)
 
@@ -140,11 +162,11 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | Domain (no Spring) | `domain/model`, `valueobject`, `enums`, `event`, `exception` | Aggregates, value objects, statuses, domain exceptions |
 | Application | `application/usecase/<area>`, `service/<area>` | Inbound ports `XxxUseCase`; `@UseCase` services, `@Transactional` here |
 | | `application/command`, `dto`, `mapper`, `repository`, `client` | `XxxCmd` in, `XxxDto` out, MapStruct mappers, outbound ports |
-| | `application/metrics`, `application/support` | `SagaMetrics` port; `DbFailures` (connection failure, transient kind, PII-free cause text) |
+| | `application/metrics`, `application/support` | `SagaMetrics` and `MemberProjectionMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text) |
 | Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Controllers (`internal` = `@Hidden`, `/internal/v1/order/...`), `OrderExceptionHandler` (extends oms-core `GlobalExceptionHandler`) |
-| | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
+| | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout`, `StoreAccess` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
-| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics` |
+| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerMemberProjectionMetrics` |
 | | `infrastructure/client`, `config` | `StoresOrderQuoteClient`; Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
 ## Logging (MDC)
@@ -169,7 +191,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V5`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V7`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -178,7 +200,10 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 - **Unit tests** (`src/test`): JUnit 5 + Mockito, no DB. `CoreProfileConfigTest` guards `profiles.include: core`,
   the name, the port, the Flyway schema, `logServerErrorDetail=false`, no Flyway connection of its own, the pools and
   the actuator exposure; `PlaceCheckoutListenerConfigTest` that the listener is off by default,
-  `StockReplyListenerConfigTest` that the reply listeners are on. `StoreOrderControllerTest` is the `@WebMvcTest` slice with both advices (every 400 an ErrorResponse, 409,
+  `StockReplyListenerConfigTest` that the reply listeners are on, `MerchantMemberListenerConfigTest` that the member
+  listener is on (and WARNs when off). `MemberSnapshotCmdTest`, `MerchantMemberChangedContractTest` (schema samples and
+  every mapping rule), `StoreAccessServiceTest`, `MerchantMemberChangedConsumerTest`, `MemberSnapshotErrorHandlingTest`
+  (the retry exception of this topic). `StoreOrderControllerTest` is the `@WebMvcTest` slice with both advices (every 400 an ErrorResponse, 409,
   503, no PII in the JSON); it imports the oms-core beans the slice needs (`MdcProperties`,
   `RequestLoggingProperties`). The job services are tested with a moving clock
   (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`: grace, budget, each
@@ -191,10 +216,13 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   (`support/PostgresIT`, with the checkout and saga services, the consumers and a stub order-quote client; no Kafka, no
   scheduler: the ITs call the job services). The outbox as Debezium sees it through a `test_decoding` slot
   (`support/WalSlot`); `support/Orders` and `support/Sagas` build placed checkouts and reply records.
-  SQL: `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes),
-  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4 and V5 CHECKs by name), `FlywayV5MigrationIT` (V5
+  SQL: `StoreAccessSqlIT` (version guard, mismatch, the V6 CHECKs by name, two connections on one row, a lock timeout
+  is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes; known flake: in a full run the planner sometimes
+  picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
+  before the EXPLAIN),
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
-  `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `ReserveTimeoutJobIT`,
+  `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy: `StoreOrderTenancyIT`. Races:
   `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times). PII: `OrderPiiErrorIT`. Run:
   `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
@@ -207,12 +235,13 @@ Branch **from `develop`** and open PRs **into `develop`** (`feature/...`, `fix/.
 ## Build & run
 
 oms-core: locally `../oms-core` next to this repo is used as a composite build (`oms-workspace/scripts/sync-repos.sh`);
-CI and releases use the pinned `coreVersion` (`gradle.properties`, 1.2.0) from GitHub Packages (ADR 0005). Without
+CI and releases use the pinned `coreVersion` (`gradle.properties`, 1.3.0) from GitHub Packages (ADR 0005). Without
 `../oms-core` a local build needs `gpr.user`/`gpr.key` (classic token, `read:packages`) in `~/.gradle/gradle.properties`.
 Never merge an `-rc` pin (`core-pin` check). CI reads the package with `GITHUB_TOKEN`: the oms-core package must grant
 this repository read access (package settings → *Manage Actions access*).
 Infra from the `development` repo (database `orders` from `docker/postgres/init/01-databases.sh`; topics
-`PlaceCheckout`, `CheckoutPlaced`, `CheckoutRejected` and the stock commands from `docker/kafka/create-topics.sh`).
+`PlaceCheckout`, `CheckoutPlaced`, `CheckoutRejected`, the stock commands and the compacted `MerchantMemberChanged` from
+`docker/kafka/create-topics.sh`).
 `./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8068/swagger-ui.html`,
 OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `core`).
 
@@ -241,9 +270,19 @@ OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `c
   (`spring.flyway.url`, or `spring.flyway.user` alone, or a `@FlywayDataSource` bean) must set it too.
   `OrderPiiErrorIT` proves it with a positive control. Job logs print `DbFailures.describe` (class names and SQL states
   only), never an exception message.
-- **Poll sizing**: `max.poll.records=1` on PlaceCheckout, `5` on the replies; the worst case per poll is written next to
-  `app.kafka.place-checkout` (200 s) and `app.kafka.stock-replies` (210 s) in `application.yaml`, both < 300 s. Re-check
-  them when a timeout, the budget, the pool size or the pool wait changes.
+- **Poll sizing**: `max.poll.records=1` on PlaceCheckout, `5` on the replies and on MerchantMemberChanged; the worst case
+  per poll is written next to `app.kafka.place-checkout` (200 s), `app.kafka.stock-replies` (210 s) and
+  `app.kafka.merchant-members` (185 s) in `application.yaml`, all < 300 s. Re-check them when a timeout, the budget, the
+  pool size or the pool wait changes.
+- **MerchantMemberChanged retries timeouts without limit** (`KafkaErrorHandlingConfig.backOffFor`; an exception to
+  sa-messaging-events rule 5, this topic only). The listener has one thread, so while one record retries every member
+  update of the instance waits: each failed attempt logs a WARN and counts `order.access.projection.failed`. Spring
+  reports a lock timeout as `UncategorizedSQLException` (SQL state 55P03), not `CannotAcquireLockException`: classify by
+  SQL state (`DbFailures.kind`), never by exception class.
+- **`app.kafka.merchant-members.enabled=false` freezes the access projection** (startup WARN): new members are refused
+  and removed members keep their access. Never turn it off once the access check is on.
+- **Read `store_access` without a row lock** (step 6's access check): a `FOR SHARE` under staff polling would make the
+  consumer's upsert hit its 2 s lock timeout.
 - **Actuator** (`health,metrics`) is not authenticated, like `/internal/**` (open question 65): keep the port off the
   public network.
 - `excluded` id sets bind as `CAST(:excluded AS uuid[])` from a `{a,b}` literal (`JdbcValues.uuidArray`); an empty

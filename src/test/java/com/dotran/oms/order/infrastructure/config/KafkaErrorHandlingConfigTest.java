@@ -54,7 +54,8 @@ class KafkaErrorHandlingConfigTest {
     @DisplayName("contract errors are not retried; a connection failure is, without limit; a cancelled statement is not one")
     void classification() {
         var handler = KafkaErrorHandlingConfig.errorHandler(mock(ConsumerRecordRecoverer.class),
-                KafkaErrorHandlingConfig.backOff(), new MdcPropagation(new MdcProperties()));
+                KafkaErrorHandlingConfig.backOff(), new MdcPropagation(new MdcProperties()),
+                mock(com.dotran.oms.order.application.metrics.MemberProjectionMetrics.class));
         assertThat(handler.removeClassification(JsonProcessingException.class)).isFalse();
         assertThat(handler.removeClassification(InvalidPlaceCheckoutMessageException.class)).isFalse();
         assertThat(handler.removeClassification(DataIntegrityViolationException.class)).isFalse();

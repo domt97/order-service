@@ -94,7 +94,8 @@ public abstract class PostgresIT {
 
     @BeforeEach
     void reset() {
-        jdbc.execute("TRUNCATE TABLE order_transitions, order_lines, orders, store_day_counters, checkouts, outbox_events");
+        jdbc.execute("TRUNCATE TABLE order_transitions, order_lines, orders, store_day_counters, checkouts, outbox_events, "
+                + "store_access");
         quotes = new StubQuotes((store) -> StubQuotes.open());
     }
 
@@ -143,7 +144,10 @@ public abstract class PostgresIT {
             com.dotran.oms.order.application.service.order.AcceptOrderService.class,
             com.dotran.oms.order.application.service.order.RejectOrderService.class,
             com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class,
-            com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class})
+            com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class,
+            com.dotran.oms.order.application.service.access.StoreAccessService.class,
+            com.dotran.oms.order.infrastructure.message.MerchantMemberChangedConsumer.class,
+            com.dotran.oms.order.infrastructure.metrics.MicrometerMemberProjectionMetrics.class})
     static class Config {
 
         @Bean
