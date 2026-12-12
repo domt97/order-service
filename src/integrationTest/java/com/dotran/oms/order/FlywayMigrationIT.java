@@ -26,15 +26,16 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V5 applied into schema orders, with its history table")
+    @DisplayName("V1 to V7 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
                 + "WHERE table_schema = 'orders' AND table_name IN ('flyway_schema_history', 'outbox_events', 'checkouts', "
-                + "'orders', 'order_lines', 'store_day_counters', 'order_transitions')"))
+                + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access')"))
+                .isEqualTo(8);
+        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7') AND success"))
                 .isEqualTo(7);
-        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history WHERE version IN ('1', '2', '3', '4', '5') AND success"))
-                .isEqualTo(5);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -109,6 +110,26 @@ class FlywayMigrationIT extends PostgresIT {
                 100, 1, 100)).isInstanceOf(DataIntegrityViolationException.class);
         assertThat(jdbc.update(line, UUID.randomUUID(), ok, UUID.randomUUID(), UUID.randomUUID(), "C", 1, 0, 0))
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("V7: the history insert's column list still works; a user id only on a STORE row")
+    void actorUserCheck() {
+        UUID checkout = checkoutRow();
+        UUID order = UUID.randomUUID();
+        assertThat(orderRow(order, checkout, "PENDING", "RESERVE_SENT", null, null, null, null)).isEqualTo(1);
+        // The exact column list of OrderPersistenceAdapter.INSERT_HISTORY (no actor_user_id): NULL.
+        assertThat(jdbc.update("INSERT INTO order_transitions (order_id, from_status, to_status, actor, reason, at) "
+                + "VALUES (?, NULL, 'PENDING', 'SYSTEM', 'PLACEMENT', now())", order)).isEqualTo(1);
+        String withUser = "INSERT INTO order_transitions (order_id, from_status, to_status, actor, reason, at, "
+                + "actor_user_id) VALUES (?, 'PLACED', 'ACCEPTED', ?, 'STORE_ACCEPT', now(), ?)";
+        assertThatThrownBy(() -> jdbc.update(withUser, order, "SYSTEM", "kc-user-1"))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_order_transitions_actor_user");
+        assertThat(jdbc.update(withUser, order, "STORE", "kc-user-1")).isEqualTo(1);
+        assertThat(jdbc.update(withUser, order, "STORE", null)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND actor_user_id IS NULL", order))
+                .isEqualTo(2);
     }
 
     private UUID checkoutRow() {
