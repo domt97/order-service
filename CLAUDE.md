@@ -13,7 +13,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
-cancel, delivery quotes, `by-key/expire`, cart-service), checks every store
+cancel, delivery quotes, `by-key/expire`, cart-service, customer identity (open question 58)), checks every store
 with stores-service's internal `order-quote`, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
 checkout, one order per store (lines, delivery snapshot), one `ReserveStock` per order and one daily slot per store, in
@@ -24,12 +24,12 @@ staff accept or reject it over REST, and a job rejects it after the 5-minute win
 re-send of open Confirm/Release, the accept deadline. Planned: cancel, the mock delivery partner, COD reconciliation,
 `by-key/expire`, delivery quotes (the delivery fee stays null until then, D2).
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
-`MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); the store access check that
-reads it comes with Spring Security (rollout step 6), until then nothing reads it.
+`MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); `StoreAccessGuard` reads it
+before every store-order call (*Security and store access*).
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
-`orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable; nothing writes it
-yet). Port **8068**.
+`orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision). Port
+**8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
@@ -87,9 +87,10 @@ Reasons are distinct and sorted (store, SKU, code).
   `accept_due_at` = now + `app.acceptance.window` (5 min), no history row. The store sees an order only from here
   (`confirmed_at IS NOT NULL`); `decided_at` is set only on decisions it could see. Nothing goes to inventory: the stock
   was confirmed at placement. `promised_ready_at` = accepted + preparation time, or null.
-- **REST** `/v1/order/merchants/{merchantId}/stores/{storeId}/orders` (public, no auth yet, D1): list
-  (`status=PLACED|ACCEPTED|REJECTED`, `pageSize` 1..50, default 20, opaque `after` cursor; PLACED by deadline,
-  decided latest first; a merchant/store pair that does not belong together gives an empty list), detail,
+- **REST** `/v1/order/merchants/{merchantId}/stores/{storeId}/orders` (a user token and the store guard, see
+  *Security and store access*): list (`status=PLACED|ACCEPTED|REJECTED`, `pageSize` 1..50, default 20, opaque `after`
+  cursor; PLACED by deadline, decided latest first; a caller who may not act for the store gets 404; an OWNER naming a
+  store id its merchant does not have gets an empty list), detail,
   `POST …/{orderId}/accept`, `POST …/{orderId}/reject {reason}` (`OUT_OF_STOCK`, `TOO_BUSY`, `STORE_CLOSING`, `OTHER`,
   Q-B). The responses carry no customer or delivery data (Q-E): reads use `StoreOrderViewRepository`, which selects no
   delivery column.
@@ -104,7 +105,8 @@ Reasons are distinct and sorted (store, SKU, code).
   `ORDER_REJECTED`, `ORDER_ACCEPTED`, `ORDER_NOT_ACCEPTABLE`, `ORDER_NOT_REJECTABLE`; 400 `VALIDATION_FAILED` (every
   400, Spring's own included, is an ErrorResponse whose message never repeats the input); 503 `ORDER_BUSY` +
   `Retry-After: 1` (lock or statement timeout, deadlock); 404 without a code (missing, another merchant's or store's,
-  not confirmed).
+  not confirmed, or a store the caller may not act for: one body, "Order not found"); 401 `UNAUTHENTICATED` (no or an
+  invalid token) and 503 `AUTH_UNAVAILABLE` (the IdP's keys cannot be loaded) from oms-core's security chains.
   Any other database failure is a 500; so is a pool wait timeout (`CannotCreateTransactionException` is PERSISTENT for
   `DbFailures`). `OrderExceptionHandler` runs before oms-core's advice (`HIGHEST_PRECEDENCE`), 4xx log at INFO.
 - **Deadline job** (`AcceptDeadlineJob` → `RejectOverdueOrdersService` → `OrderDecisionTransactions.rejectOneOverdue`):
@@ -124,6 +126,31 @@ Reasons are distinct and sorted (store, SKU, code).
 - **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
+### Security and store access (ADR 0008)
+- **Spring Security** through oms-core 1.3.0 (`infrastructure/security/SecurityConfig`, `oms.security` in
+  `application.yaml`): `/v1` and `/internal` **ENFORCE**, no anonymous, authenticated or role paths (there is no
+  `/internal` endpoint yet: one added later starts closed). Every other path is denied, except the API docs with
+  `public-docs` (localdev) and actuator health and metrics on the management port. `issuer-uri` and `jwk-set-uri` have no
+  default: the service does not start without them. `@CurrentUser UserId` on the four store-order handlers.
+- **`StoreAccessGuard`** (`application/service/access`) runs first in each of the four use cases, inside their
+  transaction and before any order row is locked (reject checks its code first, 400): `StoreAccessRepository.mayAct` =
+  the caller's `store_access` row for the merchant is active and covers the store (`all_stores`, or the store in
+  `store_ids`). Every role may read, accept and reject (BR-USR-03, BR-USR-06). A refusal is the same 404 as a missing
+  order, counted in `order.access.denied` and logged at INFO (merchant and store; the user is in the MDC). It reads
+  **without a row lock** (see Pitfalls). Revocation is eventual (U5): a request that passed the guard may finish after
+  the member was removed. The merchant's status is not checked: order-service has none, and what a suspended merchant's
+  staff may read is open question Q35.
+- **Who decided**: a staff accept or reject writes the caller's subject to `order_transitions.actor_user_id`; SYSTEM
+  rows (placement, saga, auto-accept, the deadline job) leave it NULL. `OrderTransition` refuses a user on a non-STORE
+  row; `AcceptOrderService`, `RejectOrderService` and `OrderDecisionTransactions.reject` require one on a STORE decision
+  and none on a SYSTEM one (the CHECK `ck_order_transitions_actor_user` stays lenient for rolling deploys). It never goes
+  into an event, the outbox `correlation_context` or a Kafka header.
+- **Actuator** only on the management port (`management.server.port`, 9068), health and metrics only:
+  `ManagementPortRequestMatcher` matches when the request's **socket** port (`getLocalPort()`) equals
+  `local.management.port`, read per request; never `getServerPort()` (from `Host` / `X-Forwarded-Port`), a literal 9068
+  or the configured port. It denies when the management port is unknown or equals `local.server.port`. Spring Boot
+  applies this filter chain to the management context, so the permit is required (`ManagementPortIT`).
+
 ### Store access projection (ADR 0008)
 - **One row per member, never deleted** (`store_access`): `user_id` (IdP subject), `merchant_id`, role, `all_stores`,
   `store_ids` (≤ 100), `active`, `version`. A REMOVED member keeps its row (inactive, no stores): its version is what
@@ -141,14 +168,17 @@ Reasons are distinct and sorted (store, SKU, code).
 - The member's user id is never put in the MDC (`userId` means the signed-in actor), a log line or an exception message.
 
 ### Metrics and alerts
-Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics`. Tags never
-carry an id. There is no alert backend yet; define these with it: any record in `MerchantMemberChanged.DLT`;
+Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics` (port
+9068). Tags never carry an id. Security: `order.security.denied{reason}` (MISSING_TOKEN, INVALID_TOKEN, FORBIDDEN,
+KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags). There is no alert backend yet; define these with it: any record in `MerchantMemberChanged.DLT`;
 `order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
 reset by a clean run, not a time window: with the database down each aborted run takes ~30 s); any
 `counter.giveback.missed`; `acceptance.oldest.overdue.seconds` > 60 (the deadline job is stuck or switched off, so
-stock stays held). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
+stock stays held); `security.jwks.fetch.failures` > 0 for 2 min (every token refused, 503); a spike of
+`order.security.denied{reason=INVALID_TOKEN}`; `order.access.denied` rising (members whose access has not arrived,
+or a projection that lags). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
 `acceptance.rejected{actor,reason}` show the decisions; `order.access.projection.applied` and `.skipped` (after commit)
 and `.failed{kind=TRANSIENT|CONNECTION|OTHER}` (each failed delivery attempt) show the projection.
 
@@ -162,11 +192,13 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | Domain (no Spring) | `domain/model`, `valueobject`, `enums`, `event`, `exception` | Aggregates, value objects, statuses, domain exceptions |
 | Application | `application/usecase/<area>`, `service/<area>` | Inbound ports `XxxUseCase`; `@UseCase` services, `@Transactional` here |
 | | `application/command`, `dto`, `mapper`, `repository`, `client` | `XxxCmd` in, `XxxDto` out, MapStruct mappers, outbound ports |
-| | `application/metrics`, `application/support` | `SagaMetrics` and `MemberProjectionMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text) |
+| | `application/metrics`, `application/support` | `SagaMetrics`, `MemberProjectionMetrics` and `StoreAccessMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text) |
+| | `application/service/access` | `StoreAccessService` (the projection), `StoreAccessGuard` (the access check) |
 | Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Controllers (`internal` = `@Hidden`, `/internal/v1/order/...`), `OrderExceptionHandler` (extends oms-core `GlobalExceptionHandler`) |
 | | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout`, `StoreAccess` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
-| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerMemberProjectionMetrics` |
+| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics` |
+| | `infrastructure/security` | `SecurityConfig`, `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/client`, `config` | `StoresOrderQuoteClient`; Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
 ## Logging (MDC)
@@ -205,7 +237,12 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   every mapping rule), `StoreAccessServiceTest`, `MerchantMemberChangedConsumerTest`, `MemberSnapshotErrorHandlingTest`
   (the retry exception of this topic). `StoreOrderControllerTest` is the `@WebMvcTest` slice with both advices (every 400 an ErrorResponse, 409,
   503, no PII in the JSON); it imports the oms-core beans the slice needs (`MdcProperties`,
-  `RequestLoggingProperties`). The job services are tested with a moving clock
+  `RequestLoggingProperties`) and a user token on every request (`SecurityConfig`, `jwt()`).
+  `StoreOrderSecuritySliceTest` (401 without a token or with a service token, the guard's 404 body, unknown paths,
+  actuator only on the management port, a spoofed `Host`), `EndpointAccessMatrixTest` (every handler has a decided
+  access; it does not prove the guard runs: the service tests and `StoreOrderTenancyIT` do),
+  `SecurityConfigPropertiesTest` (the committed `oms.security`: ENFORCE, no open path; the integration job is not a
+  required check), `ManagementPortRequestMatcherTest`, `StoreAccessGuardTest`. The job services are tested with a moving clock
   (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`: grace, budget, each
   failure path, the kill switch).
   `StoresOrderQuoteClientTest` runs against a real local JDK `HttpServer` (MockRestServiceServer replaces the request
@@ -223,7 +260,11 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
-  `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy: `StoreOrderTenancyIT`. Races:
+  `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
+  REMOVED, OWNER of another merchant: 404, nothing written; a positive control), `StoreAccessGuardConcurrencyIT` (a
+  held `store_access` row does not make the guard wait; a committed REMOVED is refused). Two ports:
+  `ManagementPortIT` (the whole application on random ports: actuator only on the management port, the chain runs
+  there). Races:
   `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times). PII: `OrderPiiErrorIT`. Run:
   `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
 
@@ -243,7 +284,9 @@ Infra from the `development` repo (database `orders` from `docker/postgres/init/
 `PlaceCheckout`, `CheckoutPlaced`, `CheckoutRejected`, the stock commands and the compacted `MerchantMemberChanged` from
 `docker/kafka/create-topics.sh`).
 `./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8068/swagger-ui.html`,
-OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `core`).
+OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `core`; open with `public-docs` in
+localdev only), actuator at `http://localhost:9068/actuator/health`. Localdev signs in against the `development` repo's
+Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI` are required.
 
 ## Pitfalls
 
@@ -281,10 +324,13 @@ OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `c
   SQL state (`DbFailures.kind`), never by exception class.
 - **`app.kafka.merchant-members.enabled=false` freezes the access projection** (startup WARN): new members are refused
   and removed members keep their access. Never turn it off once the access check is on.
-- **Read `store_access` without a row lock** (step 6's access check): a `FOR SHARE` under staff polling would make the
-  consumer's upsert hit its 2 s lock timeout.
-- **Actuator** (`health,metrics`) is not authenticated, like `/internal/**` (open question 65): keep the port off the
-  public network.
+- **Read `store_access` without a row lock** (`StoreAccessRepository.mayAct`): a `FOR SHARE` under staff polling would
+  make the consumer's upsert hit its 2 s lock timeout, retried without limit on one thread (every member update of the
+  instance would wait).
+- **Actuator** (`health,metrics`) is not authenticated: it is reachable only on the management port (9068), which must
+  stay off the public network; the gateway never routes `/actuator`. Exposing another endpoint also needs a
+  `SecurityConfig` change. Never match the management port by a header, a literal or the configured value
+  (`ManagementPortRequestMatcher`).
 - `excluded` id sets bind as `CAST(:excluded AS uuid[])` from a `{a,b}` literal (`JdbcValues.uuidArray`); an empty
   set binds `'{}'`.
 - Spring 6.1 `RestClient` has no per-request timeout: `StoresOrderQuoteClient` builds a `SimpleClientHttpRequestFactory`

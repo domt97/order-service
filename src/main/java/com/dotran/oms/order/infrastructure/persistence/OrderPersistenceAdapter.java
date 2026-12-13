@@ -7,6 +7,7 @@ import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.domain.id.OrderItemId;
 import com.dotran.oms.core.domain.id.ProductId;
 import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.application.repository.OrderRepository;
 import com.dotran.oms.order.application.repository.OrderTransition;
 import com.dotran.oms.order.common.id.CheckoutId;
@@ -77,8 +78,8 @@ public class OrderPersistenceAdapter implements OrderRepository {
                     :currency, :lineTotal)
             """;
     private static final String INSERT_HISTORY = """
-            INSERT INTO order_transitions (order_id, from_status, to_status, actor, reason, at)
-            VALUES (:orderId, :fromStatus, :toStatus, :actor, :reason, :at)
+            INSERT INTO order_transitions (order_id, from_status, to_status, actor, reason, at, actor_user_id)
+            VALUES (:orderId, :fromStatus, :toStatus, :actor, :reason, :at, :actorUserId)
             """;
     private static final String FIND_SCOPED = """
             SELECT id, checkout_id, customer_id FROM orders
@@ -179,7 +180,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .flatMap(o -> o.lines().stream().map(l -> lineParams(o, l)))
                 .toArray(SqlParameterSource[]::new));
         jdbc.batchUpdate(INSERT_HISTORY, orders.stream()
-                .map(o -> history(o.id(), null, o.status(), "SYSTEM", "PLACEMENT", o.createdAt()))
+                .map(o -> history(o.id(), null, o.status(), "SYSTEM", "PLACEMENT", o.createdAt(), null))
                 .toArray(SqlParameterSource[]::new));
     }
 
@@ -243,7 +244,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("now", offset(t.now())));
         if (rows == 1 && t.fromStatus() != t.toStatus()) {
             jdbc.update(INSERT_HISTORY, history(t.orderId(), t.fromStatus(), t.toStatus(), t.actor(), t.reason(),
-                    t.now()));
+                    t.now(), t.actorUserId()));
         }
         return rows == 1;
     }
@@ -342,14 +343,15 @@ public class OrderPersistenceAdapter implements OrderRepository {
     }
 
     private static MapSqlParameterSource history(OrderId orderId, OrderStatus from, OrderStatus to, String actor,
-                                                 String reason, Instant at) {
+                                                 String reason, Instant at, UserId actorUserId) {
         return new MapSqlParameterSource()
                 .addValue("orderId", orderId.getValue())
                 .addValue("fromStatus", from == null ? null : from.name())
                 .addValue("toStatus", to.name())
                 .addValue("actor", actor)
                 .addValue("reason", reason)
-                .addValue("at", offset(at));
+                .addValue("at", offset(at))
+                .addValue("actorUserId", actorUserId == null ? null : actorUserId.getValue());
     }
 
     /** One query for the lines of all the given orders, attached in the orders' order. */

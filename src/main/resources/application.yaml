@@ -68,11 +68,23 @@ spring:
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
+oms:
+  # Access tokens (ADR 0008, oms-core OmsSecurity, SecurityConfig). /v1 and /internal ENFORCE: no path is open without
+  # a token (no anonymous, authenticated or role paths), and StoreAccessGuard decides the store of every store-order
+  # call. order-service has no /internal endpoint yet; one added later starts closed.
+  security:
+    # No defaults: a missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
+    issuer-uri: ${OMS_SECURITY_ISSUER_URI}
+    jwk-set-uri: ${OMS_SECURITY_JWK_SET_URI}
+    v1-mode: ENFORCE
+    internal-mode: ENFORCE
+
 app:
   kafka:
     place-checkout:
-      # Off until the go-live gates ship (D1: cancel, delivery quotes, by-key/expire, cart-service; acceptance is
-      # built): an accepted order holds its stock sold and nothing can cancel it yet.
+      # Off until the go-live gates ship (D1: cancel, delivery quotes, by-key/expire, cart-service, customer identity
+      # (open question 58); acceptance and store-staff identity are built): an accepted order holds its stock sold and
+      # nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener): worst case per record = lookup (Hikari wait 20 s) + quoting
       # <= quote-budget (20 s) + placement transaction (20 s wait + 10 s) + DailyCapReached -> outcome transaction
@@ -148,11 +160,16 @@ app:
     description: Order service REST API
 
 management:
+  server:
+    # Actuator only on its own port, never on 8068: SecurityConfig permits health and metrics only for requests that
+    # arrived on this port (ManagementPortRequestMatcher). Not authenticated: keep 9068 off the public network; the
+    # gateway never routes /actuator.
+    port: ${MANAGEMENT_SERVER_PORT:9068}
   endpoints:
     web:
       exposure:
-        # The saga metrics (order.saga.*) and health. Not authenticated, like /internal/** (open question 65): keep
-        # the port off the public network.
+        # The saga, access and security metrics and health. Exposing another endpoint also needs a SecurityConfig
+        # change (only health and metrics are permitted).
         include: health,metrics
 
 logging:

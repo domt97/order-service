@@ -74,6 +74,16 @@ public abstract class PostgresIT {
         POSTGRES.start();
     }
 
+    /** The shared container, for the full-application tests (ManagementPortIT). */
+    public static PostgreSQLContainer<?> postgres() {
+        return POSTGRES;
+    }
+
+    /** The JDBC URL into schema {@code orders}. */
+    public static String ordersUrl() {
+        return POSTGRES.getJdbcUrl() + (POSTGRES.getJdbcUrl().contains("?") ? "&" : "?") + "currentSchema=orders";
+    }
+
     /** What the stub order-quote client answers; reset to "open store" before each test. */
     protected static volatile StubQuotes quotes;
 
@@ -102,6 +112,30 @@ public abstract class PostgresIT {
     /** Runs {@code work} in one committed transaction. A zero-argument lambda lets AssertJ pick the right overload. */
     protected <T> T inTx(java.util.function.Supplier<T> work) {
         return tx.execute(status -> work.get());
+    }
+
+    /** The signed-in OWNER of the store-order tests: an active all-stores {@code store_access} row per merchant used. */
+    protected static final com.dotran.oms.core.domain.id.UserId OWNER = com.dotran.oms.core.domain.id.UserId.of("kc-owner");
+
+    /** Grants {@link #OWNER} the merchant of {@code ref} (idempotent) and returns it. */
+    protected com.dotran.oms.core.domain.id.UserId ownerOf(com.dotran.oms.order.application.command.order.StoreOrderRef ref) {
+        return ownerOf(ref.merchantId());
+    }
+
+    protected com.dotran.oms.core.domain.id.UserId ownerOf(com.dotran.oms.core.domain.id.MerchantId merchantId) {
+        grantAccess(OWNER.getValue(), merchantId.getValue(), "OWNER", true, true);
+        return OWNER;
+    }
+
+    /** A {@code store_access} row as the consumer writes it (idempotent per user and merchant); returns its member id. */
+    protected UUID grantAccess(String userId, UUID merchantId, String role, boolean allStores, boolean active,
+                               UUID... stores) {
+        UUID memberId = UUID.randomUUID();
+        jdbc.update("INSERT INTO store_access (member_id, user_id, merchant_id, role, all_stores, store_ids, active, "
+                + "version, updated_at) VALUES (?, ?, ?, ?, ?, CAST(? AS uuid[]), ?, 0, now()) "
+                + "ON CONFLICT (user_id, merchant_id) DO NOTHING", memberId, userId, merchantId, role, allStores,
+                "{" + String.join(",", java.util.Arrays.stream(stores).map(UUID::toString).toList()) + "}", active);
+        return memberId;
     }
 
     protected int count(String sql, Object... args) {
@@ -147,7 +181,9 @@ public abstract class PostgresIT {
             com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class,
             com.dotran.oms.order.application.service.access.StoreAccessService.class,
             com.dotran.oms.order.infrastructure.message.MerchantMemberChangedConsumer.class,
-            com.dotran.oms.order.infrastructure.metrics.MicrometerMemberProjectionMetrics.class})
+            com.dotran.oms.order.infrastructure.metrics.MicrometerMemberProjectionMetrics.class,
+            com.dotran.oms.order.application.service.access.StoreAccessGuard.class,
+            com.dotran.oms.order.infrastructure.metrics.MicrometerStoreAccessMetrics.class})
     static class Config {
 
         @Bean

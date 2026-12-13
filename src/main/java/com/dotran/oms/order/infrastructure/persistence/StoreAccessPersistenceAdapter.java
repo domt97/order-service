@@ -48,6 +48,13 @@ public class StoreAccessPersistenceAdapter implements StoreAccessRepository {
             FROM store_access WHERE member_id = :memberId
             """;
 
+    /** Public for the query-plan test (StoreAccessSqlIT). */
+    public static final String MAY_ACT = """
+            SELECT EXISTS (SELECT 1 FROM store_access
+                           WHERE user_id = :userId AND merchant_id = :merchantId AND active
+                             AND (all_stores OR CAST(:storeId AS uuid) = ANY (store_ids)))
+            """;
+
     private final NamedParameterJdbcTemplate jdbc;
 
     @Override
@@ -75,5 +82,15 @@ public class StoreAccessPersistenceAdapter implements StoreAccessRepository {
                         .addValue("userId", userId.getValue()),
                 (rs, n) -> new StoredMember(rs.getBoolean("same"), rs.getLong("version")));
         return rows.stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean mayAct(UserId userId, MerchantId merchantId, StoreId storeId) {
+        Boolean may = jdbc.queryForObject(MAY_ACT, new MapSqlParameterSource()
+                .addValue("userId", userId.getValue())
+                .addValue("merchantId", merchantId.getValue())
+                .addValue("storeId", storeId.getValue()), Boolean.class);
+        return Boolean.TRUE.equals(may);
     }
 }

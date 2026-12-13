@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.service.order;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.exception.NotFoundException;
@@ -125,7 +126,7 @@ class StoreOrderIT extends PostgresIT {
     }
 
     private List<UUID> list(UUID store, StoreOrderList list) {
-        return listOrders.list(new ListStoreOrdersCmd(MerchantId.of(merchant), StoreId.of(store), list, 50, null))
+        return listOrders.list(new ListStoreOrdersCmd(MerchantId.of(merchant), StoreId.of(store), list, 50, null, ownerOf(MerchantId.of(merchant))))
                 .items().stream().map(StoreOrderView::id).toList();
     }
 
@@ -140,7 +141,7 @@ class StoreOrderIT extends PostgresIT {
         assertThat(list(storeA, StoreOrderList.PLACED)).containsExactly(a.id().getValue());
         double accepted = counter("order.saga.acceptance.accepted", "actor", "STORE");
 
-        StoreOrderView v = acceptOrder.accept(ref(a));
+        StoreOrderView v = acceptOrder.accept(ref(a), ownerOf(ref(a)));
 
         assertThat(v.status()).isEqualTo(OrderStatus.ACCEPTED);
         assertThat(v.promisedReadyAt()).isEqualTo(v.acceptedAt().plusSeconds(1200));
@@ -157,8 +158,8 @@ class StoreOrderIT extends PostgresIT {
         assertThat(list(storeA, StoreOrderList.ACCEPTED)).containsExactly(a.id().getValue());
 
         int rows = history();
-        assertThat(acceptOrder.accept(ref(a)).status()).isEqualTo(OrderStatus.ACCEPTED);
-        assertThatThrownBy(() -> rejectOrder.reject(ref(a), "TOO_BUSY")).isInstanceOf(StoreDecisionException.class)
+        assertThat(acceptOrder.accept(ref(a), ownerOf(ref(a))).status()).isEqualTo(OrderStatus.ACCEPTED);
+        assertThatThrownBy(() -> rejectOrder.reject(ref(a), "TOO_BUSY", ownerOf(ref(a)))).isInstanceOf(StoreDecisionException.class)
                 .extracting("code").isEqualTo("ORDER_ACCEPTED");
         assertThat(history()).isEqualTo(rows);
         assertThat(outbox()).isEmpty();
@@ -169,7 +170,7 @@ class StoreOrderIT extends PostgresIT {
     @DisplayName("reject: REJECTED/RELEASE_SENT, one Release (restock, STORE_REJECTED, valid), slot back once; repeat keeps the code; Released → RELEASED with no new history row; accept 409")
     void reject() throws Exception {
         double missed = counter("order.saga.counter.giveback.missed");
-        StoreOrderView v = rejectOrder.reject(ref(a), "OUT_OF_STOCK");
+        StoreOrderView v = rejectOrder.reject(ref(a), "OUT_OF_STOCK", ownerOf(ref(a)));
 
         assertThat(v.status()).isEqualTo(OrderStatus.REJECTED);
         assertThat(v.rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
@@ -190,15 +191,15 @@ class StoreOrderIT extends PostgresIT {
         assertThat(list(storeA, StoreOrderList.REJECTED)).containsExactly(a.id().getValue());
 
         int rows = history();
-        assertThat(rejectOrder.reject(ref(a), "OTHER").rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
+        assertThat(rejectOrder.reject(ref(a), "OTHER", ownerOf(ref(a))).rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
         assertThat(outbox()).isEmpty();
         assertThat(slots(storeA)).isZero();
 
         Sagas.deliver(consumers, Sagas.released(a));
         assertThat(status(a)).isEqualTo("REJECTED/RELEASED");
         assertThat(history()).isEqualTo(rows);
-        assertThat(getOrder.get(ref(a)).rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
-        assertThatThrownBy(() -> acceptOrder.accept(ref(a))).extracting("code").isEqualTo("ORDER_REJECTED");
+        assertThat(getOrder.get(ref(a), ownerOf(ref(a))).rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
+        assertThatThrownBy(() -> acceptOrder.accept(ref(a), ownerOf(ref(a)))).extracting("code").isEqualTo("ORDER_REJECTED");
     }
 
     @Test
@@ -206,13 +207,13 @@ class StoreOrderIT extends PostgresIT {
     void deadlinePassed() throws Exception {
         jdbc.update("UPDATE orders SET accept_due_at = now() - INTERVAL '1 second' WHERE id = ?", a.id().getValue());
         int rows = history();
-        assertThatThrownBy(() -> acceptOrder.accept(ref(a))).isInstanceOf(StoreDecisionException.class)
+        assertThatThrownBy(() -> acceptOrder.accept(ref(a), ownerOf(ref(a)))).isInstanceOf(StoreDecisionException.class)
                 .extracting("code").isEqualTo("ACCEPT_WINDOW_CLOSED");
         assertThat(status(a)).isEqualTo("PLACED/CONFIRMED");
         assertThat(history()).isEqualTo(rows);
         assertThat(outbox()).isEmpty();
 
-        assertThat(rejectOrder.reject(ref(a), "STORE_CLOSING").rejectReason())
+        assertThat(rejectOrder.reject(ref(a), "STORE_CLOSING", ownerOf(ref(a))).rejectReason())
                 .isEqualTo(StoreRejectReason.STORE_CLOSING);
         assertThat(outbox()).hasSize(1);
     }
@@ -246,9 +247,9 @@ class StoreOrderIT extends PostgresIT {
         for (StoreOrderList list : StoreOrderList.values()) {
             assertThat(list(store, list)).as(list.name()).doesNotContain(hidden.id().getValue());
         }
-        assertThatThrownBy(() -> getOrder.get(ref(hidden))).isInstanceOf(NotFoundException.class);
-        assertThatThrownBy(() -> acceptOrder.accept(ref(hidden))).isInstanceOf(NotFoundException.class);
-        assertThatThrownBy(() -> rejectOrder.reject(ref(hidden), "OTHER")).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> getOrder.get(ref(hidden), ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> acceptOrder.accept(ref(hidden), ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> rejectOrder.reject(ref(hidden), "OTHER", ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
         assertThat(status(hidden)).isEqualTo(before);
         assertThat(history()).isEqualTo(rows);
         assertThat(slots(store)).isEqualTo(slots);
@@ -267,7 +268,7 @@ class StoreOrderIT extends PostgresIT {
         Sagas.deliver(consumers, Sagas.confirmed(e));
         assertThat(list(storeE, StoreOrderList.ACCEPTED)).containsExactly(e.id().getValue());
         assertThat(list(storeE, StoreOrderList.PLACED)).isEmpty();
-        assertThat(getOrder.get(ref(e)).promisedReadyAt()).isNull();
+        assertThat(getOrder.get(ref(e), ownerOf(ref(e))).promisedReadyAt()).isNull();
     }
 
     @Test
@@ -277,7 +278,7 @@ class StoreOrderIT extends PostgresIT {
             other.setAutoCommit(false);
             try (Statement st = other.createStatement()) {
                 st.execute("SELECT id FROM orders WHERE id = '" + a.id().getValue() + "' FOR UPDATE");
-                Throwable failure = catchThrowable(() -> acceptOrder.accept(ref(a)));
+                Throwable failure = catchThrowable(() -> acceptOrder.accept(ref(a), ownerOf(ref(a))));
                 assertThat(failure).isNotNull();
                 assertThat(DbFailures.kind(failure)).as(DbFailures.describe(failure)).isEqualTo(FailureKind.TRANSIENT);
                 assertThat(DbFailures.describe(failure)).contains("55P03");
@@ -287,5 +288,23 @@ class StoreOrderIT extends PostgresIT {
         }
         assertThat(status(a)).isEqualTo("PLACED/CONFIRMED");
         assertThat(outbox()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("history: a staff accept and a staff reject name the user (actor_user_id); placement and saga rows name none")
+    void actorUser() throws Exception {
+        acceptOrder.accept(ref(a), ownerOf(ref(a)));
+        Sagas.deliver(consumers, Sagas.confirmed(b));
+        UserId hoa = UserId.of("kc-hoa");
+        grantAccess(hoa.getValue(), merchant, "STAFF", false, true, storeB);
+        rejectOrder.reject(ref(b), "TOO_BUSY", hoa);
+
+        assertThat(jdbc.queryForObject("SELECT actor_user_id FROM order_transitions WHERE order_id = ? "
+                + "AND to_status = 'ACCEPTED'", String.class, a.id().getValue())).isEqualTo(OWNER.getValue());
+        assertThat(jdbc.queryForObject("SELECT actor_user_id FROM order_transitions WHERE order_id = ? "
+                + "AND to_status = 'REJECTED'", String.class, b.id().getValue())).isEqualTo("kc-hoa");
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE actor <> 'STORE' AND actor_user_id IS NOT NULL"))
+                .isZero();
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE actor = 'SYSTEM'")).isPositive();
     }
 }

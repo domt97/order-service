@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.service.order;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.application.config.StockSagaProperties;
 import com.dotran.oms.order.application.event.StockCommandFactory;
 import com.dotran.oms.order.application.metrics.SagaMetrics;
@@ -76,7 +77,7 @@ public class OrderDecisionTransactions {
         }
         Order order = due.get();
         try {
-            reject(order, SYSTEM, StoreRejectReason.ACCEPT_TIMEOUT, ACCEPT_TIMEOUT, now);
+            reject(order, SYSTEM, null, StoreRejectReason.ACCEPT_TIMEOUT, ACCEPT_TIMEOUT, now);
         } catch (RuntimeException e) {
             throw new OverdueRejectFailure(order.id(), order.merchantId(), e);
         }
@@ -94,10 +95,16 @@ public class OrderDecisionTransactions {
      * PLACED/CONFIRMED → REJECTED/RELEASE_SENT for an order the caller locked (BR-ORD-06, BR-ORD-08): the code, the
      * decision time, a Release with restock = true (decision Q-H) that the re-send job repeats until inventory answers,
      * and the store's daily slot back. The guarded update cannot miss on a locked row in that state: if it does, the
-     * state was read wrong and this throws (the caller's transaction rolls back).
+     * state was read wrong and this throws (the caller's transaction rolls back). {@code actorUserId} is the staff
+     * member's subject for a STORE reject and null for a SYSTEM one (anything else: IllegalArgumentException, nothing
+     * written).
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void reject(Order locked, String actor, StoreRejectReason reason, String releaseReason, Instant now) {
+    public void reject(Order locked, String actor, UserId actorUserId, StoreRejectReason reason, String releaseReason,
+                       Instant now) {
+        if (STORE.equals(actor) != (actorUserId != null)) {
+            throw new IllegalArgumentException("A STORE reject names its user, a SYSTEM one none");
+        }
         boolean moved = orders.transition(OrderTransition.storeDecision(locked.storeId())
                 .orderId(locked.id()).merchantId(locked.merchantId()).checkoutId(locked.checkoutId())
                 .fromStatus(OrderStatus.PLACED).fromStock(StockState.CONFIRMED)
@@ -105,7 +112,7 @@ public class OrderDecisionTransactions {
                 .stockDueAt(now.plus(properties.resendInitial()))
                 .releaseRestock(true).releaseReason(releaseReason)
                 .rejectReason(reason).decidedAt(now)
-                .actor(actor).reason(reason.name())
+                .actor(actor).reason(reason.name()).actorUserId(actorUserId)
                 .build());
         if (!moved) {
             throw new IllegalStateException("Locked order not PLACED/CONFIRMED: orderId=" + locked.id().getValue());

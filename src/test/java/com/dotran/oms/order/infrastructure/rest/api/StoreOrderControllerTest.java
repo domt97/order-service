@@ -1,5 +1,11 @@
 package com.dotran.oms.order.infrastructure.rest.api;
 
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import org.springframework.context.annotation.Bean;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
+import com.dotran.oms.order.infrastructure.security.SecurityConfig;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
@@ -60,10 +66,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * The controller with both advices as the application loads them (oms-core's and ours), no database: paths, every 400
  * as an ErrorResponse that does not repeat the input, the 404/409/503/500 bodies, and no delivery data in the JSON.
  */
-@WebMvcTest(StoreOrderController.class)
+@WebMvcTest(controllers = StoreOrderController.class, properties = {
+        "oms.security.issuer-uri=http://idp.test/realms/oms",
+        "oms.security.jwk-set-uri=http://idp.test/realms/oms/certs"
+})
 @Import({StoreOrderRestMapper.class, OrderExceptionHandler.class, GlobalExceptionHandler.class, MdcProperties.class,
-        RequestLoggingProperties.class})
+        RequestLoggingProperties.class, SecurityConfig.class, StoreOrderControllerTest.UserToken.class})
 class StoreOrderControllerTest {
+
+    /** The signed-in staff member of every request here (the security chains themselves: StoreOrderSecuritySliceTest). */
+    static final UserId ACTOR = UserId.of("kc-hoa");
+
+    @TestConfiguration
+    static class UserToken {
+        @Bean
+        MockMvcBuilderCustomizer userToken() {
+            return builder -> builder.defaultRequest(get("/").with(jwt().jwt(j -> j.subject(ACTOR.getValue())
+                    .audience(List.of("oms-api")).claim("azp", "oms-gateway"))));
+        }
+    }
 
     private static final UUID MERCHANT = UUID.randomUUID();
     private static final UUID STORE = UUID.randomUUID();
@@ -130,6 +151,7 @@ class StoreOrderControllerTest {
         assertThat(cmd.getValue().pageSize()).isEqualTo(1);
         assertThat(cmd.getValue().merchantId().getValue()).isEqualTo(MERCHANT);
         assertThat(cmd.getValue().storeId().getValue()).isEqualTo(STORE);
+        assertThat(cmd.getValue().actor()).isEqualTo(ACTOR);
     }
 
     @Test
@@ -161,7 +183,7 @@ class StoreOrderControllerTest {
     @Test
     @DisplayName("detail: 200 without any customer or delivery field; 404 as ErrorResponse")
     void detail() throws Exception {
-        when(getOrder.get(ref())).thenReturn(view(OrderStatus.ACCEPTED));
+        when(getOrder.get(ref(), ACTOR)).thenReturn(view(OrderStatus.ACCEPTED));
         String body = mvc.perform(get(BASE + "/" + ORDER)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderNumber").value("HCM01-261126-001"))
                 .andReturn().getResponse().getContentAsString();
@@ -169,7 +191,7 @@ class StoreOrderControllerTest {
 
         UUID other = UUID.randomUUID();
         when(getOrder.get(new StoreOrderRef(ref().merchantId(), ref().storeId(),
-                com.dotran.oms.core.domain.id.OrderId.of(other)))).thenThrow(new NotFoundException("Order not found"));
+                com.dotran.oms.core.domain.id.OrderId.of(other)), ACTOR)).thenThrow(new NotFoundException("Order not found"));
         assertErrorResponse(mvc.perform(get(BASE + "/" + other)).andReturn(), 404, null);
     }
 
@@ -190,13 +212,13 @@ class StoreOrderControllerTest {
     @Test
     @DisplayName("accept: 200 with the order; each 409 code stays a 409 (not oms-core's 422) with its code")
     void accept() throws Exception {
-        when(acceptOrder.accept(ref())).thenReturn(view(OrderStatus.ACCEPTED));
+        when(acceptOrder.accept(ref(), ACTOR)).thenReturn(view(OrderStatus.ACCEPTED));
         mvc.perform(post(BASE + "/" + ORDER + "/accept")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
         for (StoreDecisionCheck check : new StoreDecisionCheck[]{StoreDecisionCheck.WINDOW_CLOSED,
                 StoreDecisionCheck.REJECTED_BY_STORE, StoreDecisionCheck.NOT_ALLOWED}) {
             StoreDecisionException ex = StoreDecisionException.accept(check);
-            doThrow(ex).when(acceptOrder).accept(ref());
+            doThrow(ex).when(acceptOrder).accept(ref(), ACTOR);
             assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/accept")).andReturn(), 409, ex.getCode());
         }
     }
@@ -204,11 +226,11 @@ class StoreOrderControllerTest {
     @Test
     @DisplayName("reject: the code reaches the use case; 409 ORDER_ACCEPTED")
     void reject() throws Exception {
-        when(rejectOrder.reject(ref(), "TOO_BUSY")).thenReturn(view(OrderStatus.REJECTED));
+        when(rejectOrder.reject(ref(), "TOO_BUSY", ACTOR)).thenReturn(view(OrderStatus.REJECTED));
         mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"TOO_BUSY\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.rejectReason").value("TOO_BUSY"));
-        when(rejectOrder.reject(ref(), "OTHER")).thenThrow(StoreDecisionException.reject(StoreDecisionCheck.ACCEPTED));
+        when(rejectOrder.reject(ref(), "OTHER", ACTOR)).thenThrow(StoreDecisionException.reject(StoreDecisionCheck.ACCEPTED));
         assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reason\":\"OTHER\"}")).andReturn(), 409, "ORDER_ACCEPTED");
     }
@@ -218,13 +240,13 @@ class StoreOrderControllerTest {
             "{\"reason\":\"0901234567\""})
     @DisplayName("reject 400s: empty or malformed body, reason null, missing or not text: ErrorResponse, input not repeated")
     void rejectBadBody(String body) throws Exception {
-        when(rejectOrder.reject(ref(), "123")).thenThrow(new ValidationException(
+        when(rejectOrder.reject(ref(), "123", ACTOR)).thenThrow(new ValidationException(
                 "reason must be one of OUT_OF_STOCK, TOO_BUSY, STORE_CLOSING, OTHER"));
         MvcResult r = mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                 .content(body)).andReturn();
         assertErrorResponse(r, 400, "VALIDATION_FAILED", "0901234567");
         if (body.equals("{\"reason\":123}")) {
-            verify(rejectOrder).reject(ref(), "123"); // Jackson coerces a number to text; the service refuses it
+            verify(rejectOrder).reject(ref(), "123", ACTOR); // Jackson coerces a number to text; the service refuses it
         } else {
             verifyNoInteractions(rejectOrder);
         }
@@ -233,7 +255,7 @@ class StoreOrderControllerTest {
     @Test
     @DisplayName("reject with an unknown code: the service's 400 with its fixed message, the code not repeated")
     void rejectUnknownCode() throws Exception {
-        when(rejectOrder.reject(ref(), "NOPE<b>")).thenThrow(new ValidationException(
+        when(rejectOrder.reject(ref(), "NOPE<b>", ACTOR)).thenThrow(new ValidationException(
                 "reason must be one of OUT_OF_STOCK, TOO_BUSY, STORE_CLOSING, OTHER"));
         assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reason\":\"NOPE<b>\"}")).andReturn(), 400, "VALIDATION_FAILED", "NOPE");
@@ -242,20 +264,20 @@ class StoreOrderControllerTest {
     @Test
     @DisplayName("database busy (lock timeout 55P03, transaction timeout): 503 ORDER_BUSY with Retry-After: 1")
     void busy() throws Exception {
-        when(acceptOrder.accept(ref())).thenThrow(new CannotAcquireLockException("lock",
+        when(acceptOrder.accept(ref(), ACTOR)).thenThrow(new CannotAcquireLockException("lock",
                 new SQLException("canceling statement due to lock timeout", "55P03")));
         MvcResult r = mvc.perform(post(BASE + "/" + ORDER + "/accept"))
                 .andExpect(header().string("Retry-After", "1")).andReturn();
         assertErrorResponse(r, 503, "ORDER_BUSY", "lock timeout");
 
-        doThrow(new TransactionTimedOutException("deadline passed")).when(acceptOrder).accept(ref());
+        doThrow(new TransactionTimedOutException("deadline passed")).when(acceptOrder).accept(ref(), ACTOR);
         assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/accept")).andReturn(), 503, "ORDER_BUSY");
     }
 
     @Test
     @DisplayName("any other database failure: 500 with the generic body, no message or delivery data")
     void databaseFailure() throws Exception {
-        when(rejectOrder.reject(ref(), "OTHER")).thenThrow(new DataIntegrityViolationException(
+        when(rejectOrder.reject(ref(), "OTHER", ACTOR)).thenThrow(new DataIntegrityViolationException(
                 "Failing row contains (Nguyen Van A, 0901234567)"));
         MvcResult r = mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reason\":\"OTHER\"}")).andReturn();

@@ -3,6 +3,7 @@ package com.dotran.oms.order.application.repository;
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
@@ -22,7 +23,10 @@ import java.util.Objects;
  * <p>
  * Two optional guards narrow the match: {@code storeId} (the store of a staff decision) and {@code dueAfter} (only an
  * order whose accept deadline is after this instant matches). The acceptance fields ({@code acceptDueAt} …
- * {@code rejectReason}) are written only when set, like the others.
+ * {@code rejectReason}) are written only when set, like the others. {@code actorUserId} (the IdP subject of the staff
+ * member behind a STORE decision, ADR 0008) goes to the history row; only a STORE transition may carry one. A STORE
+ * transition without one is still accepted here (rows written before identity existed, a rolling deploy): the staff
+ * writers require it themselves.
  */
 @Builder
 public record OrderTransition(OrderId orderId, MerchantId merchantId, CheckoutId checkoutId,
@@ -31,7 +35,8 @@ public record OrderTransition(OrderId orderId, MerchantId merchantId, CheckoutId
                               Instant confirmedAt, List<RejectionReason> reserveRejection, Instant reserveExpiresAt,
                               Boolean releaseRestock, String releaseReason, Instant acceptDueAt, Instant acceptedAt,
                               Instant promisedReadyAt, Instant decidedAt, StoreRejectReason rejectReason,
-                              StoreId storeId, Instant dueAfter, String actor, String reason) {
+                              StoreId storeId, Instant dueAfter, String actor, String reason,
+                              UserId actorUserId) {
 
     public OrderTransition {
         Objects.requireNonNull(orderId, "orderId");
@@ -58,6 +63,9 @@ public record OrderTransition(OrderId orderId, MerchantId merchantId, CheckoutId
             throw new IllegalArgumentException("releaseReason longer than 50");
         }
         actor = actor == null ? "SYSTEM" : actor;
+        if (actorUserId != null && !"STORE".equals(actor)) {
+            throw new IllegalArgumentException("Only a STORE transition names a user");
+        }
         reserveRejection = reserveRejection == null ? null : List.copyOf(reserveRejection);
     }
 

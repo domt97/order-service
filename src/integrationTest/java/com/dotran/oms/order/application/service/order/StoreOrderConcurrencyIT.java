@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.service.order;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.application.command.order.StoreOrderRef;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
@@ -126,7 +127,7 @@ class StoreOrderConcurrencyIT extends PostgresIT {
                 o.id().getValue());
         wal.changes();
         Thread.sleep(25);
-        List<Object> results = together(List.of(() -> acceptOrder.accept(ref(o)), () -> {
+        List<Object> results = together(List.of(() -> acceptOrder.accept(ref(o), ownerOf(ref(o))), () -> {
             Thread.sleep(5);
             return job.run();
         }));
@@ -159,7 +160,7 @@ class StoreOrderConcurrencyIT extends PostgresIT {
         wal.changes();
         double missedBefore = missed();
 
-        List<Object> results = together(List.of(() -> rejectOrder.reject(ref(first), "TOO_BUSY"), job::run));
+        List<Object> results = together(List.of(() -> rejectOrder.reject(ref(first), "TOO_BUSY", ownerOf(ref(first))), job::run));
 
         assertThat(results.get(1)).isEqualTo(RunResult.CLEAN);
         assertThat(decisions(first)).isEqualTo(1);
@@ -187,7 +188,7 @@ class StoreOrderConcurrencyIT extends PostgresIT {
         wal.changes();
         double missedBefore = missed();
 
-        List<Object> results = together(List.of(() -> rejectOrder.reject(ref(a), "TOO_BUSY"), () -> {
+        List<Object> results = together(List.of(() -> rejectOrder.reject(ref(a), "TOO_BUSY", ownerOf(ref(a))), () -> {
             Sagas.deliver(consumers, Sagas.confirmationFailed(b, "ORDER_CLOSED"));
             return null;
         }));
@@ -228,5 +229,20 @@ class StoreOrderConcurrencyIT extends PostgresIT {
         assertThat(count("SELECT sum(placed_count) FROM store_day_counters WHERE store_id IN (?, ?)", storeA, storeB))
                 .isZero();
         assertThat(missed()).isEqualTo(missedBefore);
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("two staff members accept one order at once: one ACCEPTED history row naming one of them; the other is a repeat and writes nothing")
+    void twoStaffAccept() throws Exception {
+        UUID store = UUID.randomUUID();
+        Order o = confirmed(store);
+        grantAccess("kc-hoa", merchant, "STAFF", false, true, store);
+        grantAccess("kc-an", merchant, "MANAGER", false, true, store);
+        List<Object> results = together(List.of(() -> acceptOrder.accept(ref(o), UserId.of("kc-hoa")),
+                () -> acceptOrder.accept(ref(o), UserId.of("kc-an"))));
+        assertThat(results).allSatisfy(r -> assertThat(r).isNotInstanceOf(Throwable.class));
+        List<String> actors = jdbc.queryForList("SELECT actor_user_id FROM order_transitions WHERE order_id = ? "
+                + "AND to_status = 'ACCEPTED'", String.class, o.id().getValue());
+        assertThat(actors).singleElement().isIn("kc-hoa", "kc-an");
     }
 }

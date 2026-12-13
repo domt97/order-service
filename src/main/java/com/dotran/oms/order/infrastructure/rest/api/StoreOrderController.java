@@ -4,7 +4,9 @@ import com.dotran.oms.core.annotation.WebAdapter;
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.exception.ValidationException;
+import com.dotran.oms.core.security.CurrentUser;
 import com.dotran.oms.order.application.command.order.ListStoreOrdersCmd;
 import com.dotran.oms.order.application.command.order.StoreOrderRef;
 import com.dotran.oms.order.application.dto.order.StoreOrderCursor;
@@ -18,11 +20,13 @@ import com.dotran.oms.order.infrastructure.rest.dto.response.StoreOrderPageRespo
 import com.dotran.oms.order.infrastructure.rest.dto.response.StoreOrderResponse;
 import com.dotran.oms.order.infrastructure.rest.mapper.StoreOrderCursorCodec;
 import com.dotran.oms.order.infrastructure.rest.mapper.StoreOrderRestMapper;
+import com.dotran.oms.order.infrastructure.security.SecurityConfig;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -38,10 +42,12 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The store's orders (BR-ORD-08): list, detail, accept, reject. Public; there is no authentication yet (D1 gate:
- * PlaceCheckout stays off). Query parameters are read as text and checked here, so every 400 is an ErrorResponse
- * whose message never repeats the input.
+ * The store's orders (BR-ORD-08): list, detail, accept, reject. Every call needs a user token (SecurityConfig, 401)
+ * and an active membership covering the store ({@code StoreAccessGuard}, the same 404 as a missing order). Query
+ * parameters are read as text and checked here, so every 400 is an ErrorResponse whose message never repeats the
+ * input.
  */
+@SecurityRequirement(name = SecurityConfig.BEARER)
 @Tag(name = "Store orders", description = "A store's orders: what waits for it, what it decided, accept and reject")
 @WebAdapter
 @RestController
@@ -60,15 +66,20 @@ public class StoreOrderController {
 
     @Operation(summary = "List the store's orders",
             description = "PLACED: waiting for the store, soonest deadline first. ACCEPTED, REJECTED: decided while "
-                    + "the store could see them, latest first. Only orders whose stock was confirmed. A merchant and "
-                    + "store that do not belong together give an empty list.")
+                    + "the store could see them, latest first. Only orders whose stock was confirmed. A store the caller "
+                    + "may not act for: 404. An OWNER naming a store id its merchant does not have: an empty list.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "One page"),
             @ApiResponse(responseCode = "400", description = "status missing or not PLACED, ACCEPTED or REJECTED; "
                     + "pageSize not 1..50; a cursor not from this list (code VALIDATION_FAILED)", content = @Content),
-            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After)", content = @Content)})
+            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
+            @ApiResponse(responseCode = "404", description = "The caller may not act for this store",
+                    content = @Content),
+            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After); AUTH_UNAVAILABLE: the "
+                    + "identity provider's keys cannot be loaded", content = @Content)})
     @GetMapping
-    public StoreOrderPageResponse list(@PathVariable UUID merchantId, @PathVariable UUID storeId,
+    public StoreOrderPageResponse list(@CurrentUser UserId actor, @PathVariable UUID merchantId,
+                                       @PathVariable UUID storeId,
                                        @Parameter(description = "PLACED, ACCEPTED or REJECTED", required = true)
                                        @RequestParam(required = false) String status,
                                        @Parameter(description = "1..50, default 20")
@@ -85,20 +96,22 @@ public class StoreOrderController {
                     .orElseThrow(() -> new ValidationException("after is not a cursor of this list"));
         }
         return mapper.toResponse(listOrders.list(new ListStoreOrdersCmd(MerchantId.of(merchantId),
-                StoreId.of(storeId), list, pageSize(pageSize), cursor)));
+                StoreId.of(storeId), list, pageSize(pageSize), cursor, actor)));
     }
 
     @Operation(summary = "One order of the store")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "The order"),
             @ApiResponse(responseCode = "400", description = "An id is not a UUID", content = @Content),
-            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, or its "
-                    + "stock is not confirmed yet", content = @Content),
-            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After)", content = @Content)})
+            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, its "
+                    + "stock is not confirmed yet, or the caller may not act for this store", content = @Content),
+            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
+            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After); AUTH_UNAVAILABLE: the "
+                    + "identity provider's keys cannot be loaded", content = @Content)})
     @GetMapping("/{orderId}")
-    public StoreOrderResponse get(@PathVariable UUID merchantId, @PathVariable UUID storeId,
-                                  @PathVariable UUID orderId) {
-        return mapper.toResponse(getOrder.get(ref(merchantId, storeId, orderId)));
+    public StoreOrderResponse get(@CurrentUser UserId actor, @PathVariable UUID merchantId,
+                                  @PathVariable UUID storeId, @PathVariable UUID orderId) {
+        return mapper.toResponse(getOrder.get(ref(merchantId, storeId, orderId), actor));
     }
 
     @Operation(summary = "Accept an order", description = "Before acceptDueAt. Accepting an accepted order answers 200 "
@@ -106,16 +119,18 @@ public class StoreOrderController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Accepted"),
             @ApiResponse(responseCode = "400", description = "An id is not a UUID", content = @Content),
-            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, or its "
-                    + "stock is not confirmed yet", content = @Content),
+            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, its "
+                    + "stock is not confirmed yet, or the caller may not act for this store", content = @Content),
             @ApiResponse(responseCode = "409", description = "ACCEPT_WINDOW_CLOSED (the deadline passed or the order "
                     + "was rejected for it), ORDER_REJECTED (rejected by the store), ORDER_NOT_ACCEPTABLE",
                     content = @Content),
-            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After)", content = @Content)})
+            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
+            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After); AUTH_UNAVAILABLE: the "
+                    + "identity provider's keys cannot be loaded", content = @Content)})
     @PostMapping("/{orderId}/accept")
-    public StoreOrderResponse accept(@PathVariable UUID merchantId, @PathVariable UUID storeId,
-                                     @PathVariable UUID orderId) {
-        return mapper.toResponse(acceptOrder.accept(ref(merchantId, storeId, orderId)));
+    public StoreOrderResponse accept(@CurrentUser UserId actor, @PathVariable UUID merchantId,
+                                     @PathVariable UUID storeId, @PathVariable UUID orderId) {
+        return mapper.toResponse(acceptOrder.accept(ref(merchantId, storeId, orderId), actor));
     }
 
     @Operation(summary = "Reject an order", description = "Its stock is released. Also after acceptDueAt until the "
@@ -124,15 +139,18 @@ public class StoreOrderController {
             @ApiResponse(responseCode = "200", description = "Rejected"),
             @ApiResponse(responseCode = "400", description = "reason missing or not OUT_OF_STOCK, TOO_BUSY, "
                     + "STORE_CLOSING or OTHER; an unreadable body; an id is not a UUID", content = @Content),
-            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, or its "
-                    + "stock is not confirmed yet", content = @Content),
+            @ApiResponse(responseCode = "404", description = "No such order for this merchant and store, its "
+                    + "stock is not confirmed yet, or the caller may not act for this store", content = @Content),
             @ApiResponse(responseCode = "409", description = "ACCEPT_WINDOW_CLOSED (already rejected for the "
                     + "deadline), ORDER_ACCEPTED, ORDER_NOT_REJECTABLE", content = @Content),
-            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After)", content = @Content)})
+            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
+            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After); AUTH_UNAVAILABLE: the "
+                    + "identity provider's keys cannot be loaded", content = @Content)})
     @PostMapping("/{orderId}/reject")
-    public StoreOrderResponse reject(@PathVariable UUID merchantId, @PathVariable UUID storeId,
-                                     @PathVariable UUID orderId, @Valid @RequestBody RejectOrderRequest request) {
-        return mapper.toResponse(rejectOrder.reject(ref(merchantId, storeId, orderId), request.reason()));
+    public StoreOrderResponse reject(@CurrentUser UserId actor, @PathVariable UUID merchantId,
+                                     @PathVariable UUID storeId, @PathVariable UUID orderId,
+                                     @Valid @RequestBody RejectOrderRequest request) {
+        return mapper.toResponse(rejectOrder.reject(ref(merchantId, storeId, orderId), request.reason(), actor));
     }
 
     private static StoreOrderRef ref(UUID merchantId, UUID storeId, UUID orderId) {

@@ -56,4 +56,19 @@ class OrderTransitionTest {
                 .toStock(StockState.CONFIRMED).now(Instant.now()).build();
         assertThat(t.storeId()).isEqualTo(store);
     }
+
+    @Test
+    @DisplayName("actorUserId: only a STORE transition names a user (SYSTEM or the default actor with one is refused); STORE without one is allowed (rolling deploy)")
+    void actorUser() {
+        com.dotran.oms.core.domain.id.UserId hoa = com.dotran.oms.core.domain.id.UserId.of("kc-hoa");
+        assertThat(base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED, StockState.CONFIRMED)
+                .actor("STORE").actorUserId(hoa).build().actorUserId()).isEqualTo(hoa);
+        assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED,
+                StockState.CONFIRMED).actor("SYSTEM").actorUserId(hoa).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED,
+                StockState.CONFIRMED).actorUserId(hoa).build()).isInstanceOf(IllegalArgumentException.class);
+        assertThat(base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED, StockState.CONFIRMED)
+                .actor("STORE").build().actorUserId()).isNull();
+    }
 }
