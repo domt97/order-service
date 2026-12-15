@@ -47,6 +47,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	// Micrometer metrics of the stock saga (MicrometerSagaMetrics); web exposure: health only unless configured.
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	// Access tokens (ADR 0008): oms-core OmsSecurity builds the chains on Spring Security's resource server.
+	implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
 
 	// Kafka (PlaceCheckout consumer; replies leave through the outbox, never a producer in a use case)
 	implementation 'org.springframework.kafka:spring-kafka'
@@ -68,6 +70,7 @@ dependencies {
 	annotationProcessor "org.springframework.boot:spring-boot-configuration-processor"
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.security:spring-security-test'
 	// JSON Schema 2020-12 validation of the payloads against the copied contracts (src/contractTest/resources).
 	testImplementation 'com.networknt:json-schema-validator:1.5.7'
 	testCompileOnly 'org.projectlombok:lombok'
@@ -94,6 +97,7 @@ testing {
 			dependencies {
 				implementation project()
 				implementation 'org.springframework.boot:spring-boot-starter-test'
+				implementation 'org.springframework.security:spring-security-test'
 				implementation 'org.testcontainers:postgresql'
 				implementation 'org.testcontainers:junit-jupiter'
 				implementation 'com.networknt:json-schema-validator:1.5.7'

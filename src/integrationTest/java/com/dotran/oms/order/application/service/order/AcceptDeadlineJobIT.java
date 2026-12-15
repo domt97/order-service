@@ -118,7 +118,8 @@ class AcceptDeadlineJobIT extends PostgresIT {
                 + "AND release_restock AND decided_at IS NOT NULL AND stock_due_at IS NOT NULL FROM orders WHERE id = ?",
                 Boolean.class, late.id().getValue())).isTrue();
         assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND to_status = 'REJECTED' AND "
-                + "actor = 'SYSTEM' AND reason = 'ACCEPT_TIMEOUT'", late.id().getValue())).isEqualTo(1);
+                + "actor = 'SYSTEM' AND reason = 'ACCEPT_TIMEOUT' AND actor_user_id IS NULL", late.id().getValue()))
+                .isEqualTo(1);
         assertThat(releases()).singleElement().satisfies(r -> {
             assertThat(ContractSchemaFiles.validate("ReleaseStockReservation", r)).isEmpty();
             assertThat(r.get("orderId").asText()).isEqualTo(late.id().getValue().toString());
@@ -131,9 +132,9 @@ class AcceptDeadlineJobIT extends PostgresIT {
         assertThat(status(unconfirmed.orders().get(0))).isEqualTo("PLACED/CONFIRM_SENT");
         assertThat(gauge()).isGreaterThanOrEqualTo(10.0); // read at the start of the run, before the reject
 
-        assertThatThrownBy(() -> acceptOrder.accept(ref(late))).isInstanceOf(StoreDecisionException.class)
+        assertThatThrownBy(() -> acceptOrder.accept(ref(late), ownerOf(ref(late)))).isInstanceOf(StoreDecisionException.class)
                 .extracting("code").isEqualTo("ACCEPT_WINDOW_CLOSED");
-        assertThatThrownBy(() -> rejectOrder.reject(ref(late), "OTHER")).extracting("code")
+        assertThatThrownBy(() -> rejectOrder.reject(ref(late), "OTHER", ownerOf(ref(late)))).extracting("code")
                 .isEqualTo("ACCEPT_WINDOW_CLOSED");
         assertThat(job.run()).isEqualTo(RunResult.CLEAN);
         assertThat(releases()).isEmpty();

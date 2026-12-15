@@ -240,8 +240,8 @@ class OrderPiiErrorIT extends PostgresIT {
                     a.id());
             var rRef = new com.dotran.oms.order.application.command.order.StoreOrderRef(r.merchantId(), r.storeId(),
                     r.id());
-            for (Throwable failure : List.of(catchThrowable(() -> acceptOrder.accept(aRef)),
-                    catchThrowable(() -> rejectOrder.reject(rRef, "OTHER")))) {
+            for (Throwable failure : List.of(catchThrowable(() -> acceptOrder.accept(aRef, ownerOf(aRef))),
+                    catchThrowable(() -> rejectOrder.reject(rRef, "OTHER", ownerOf(rRef))))) {
                 assertThat(failure).isNotNull();
                 assertThat(sqlStates(failure)).contains("23514");
                 String text = render(failure);

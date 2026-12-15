@@ -1,5 +1,7 @@
 package com.dotran.oms.order.application.service.order;
 
+import com.dotran.oms.order.application.service.access.StoreAccessGuard;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.order.application.metrics.SagaMetrics;
 import com.dotran.oms.order.application.repository.OrderRepository;
@@ -39,10 +41,12 @@ class AcceptOrderServiceTest {
     private final OrderRepository orders = mock(OrderRepository.class);
     private final StoreOrderViewRepository views = mock(StoreOrderViewRepository.class);
     private final SagaMetrics metrics = mock(SagaMetrics.class);
+    private final StoreAccessGuard guard = mock(StoreAccessGuard.class);
+    private static final UserId ACTOR = UserId.of("kc-hoa");
     private Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private AcceptOrderService service() {
-        return new AcceptOrderService(orders, views, mock(TransactionTimeoutRepository.class), metrics, clock);
+        return new AcceptOrderService(orders, views, mock(TransactionTimeoutRepository.class), metrics, guard, clock);
     }
 
     private Order given(Order o) {
@@ -60,7 +64,7 @@ class AcceptOrderServiceTest {
     @DisplayName("before the deadline: ACCEPTED/CONFIRMED guarded by store and accept_due_at > now; ready = now + 15 min; no counter, no message")
     void accepts() {
         Order o = given(awaiting());
-        assertThat(service().accept(ref(o)).id()).isEqualTo(o.id().getValue());
+        assertThat(service().accept(ref(o), ACTOR).id()).isEqualTo(o.id().getValue());
 
         ArgumentCaptor<OrderTransition> t = ArgumentCaptor.forClass(OrderTransition.class);
         verify(orders).transition(t.capture());
@@ -76,14 +80,38 @@ class AcceptOrderServiceTest {
         assertThat(t.getValue().actor()).isEqualTo("STORE");
         assertThat(t.getValue().reason()).isEqualTo("STORE_ACCEPT");
         assertThat(t.getValue().releaseReason()).isNull();
+        assertThat(t.getValue().actorUserId()).isEqualTo(ACTOR);
         verify(metrics).accepted("STORE");
+        verify(guard).require(ACTOR, o.merchantId(), o.storeId());
+    }
+
+    @Test
+    @DisplayName("the caller may not act for the store: the guard's 404 before any order lock; nothing written")
+    void noAccess() {
+        Order o = given(awaiting());
+        org.mockito.Mockito.doThrow(new NotFoundException(StoreOrderQueryService.NOT_FOUND)).when(guard)
+                .require(ACTOR, o.merchantId(), o.storeId());
+        assertThatThrownBy(() -> service().accept(ref(o), ACTOR)).isInstanceOf(NotFoundException.class)
+                .hasMessage(StoreOrderQueryService.NOT_FOUND);
+        verify(orders, never()).lockVisible(any(), any(), any());
+        verify(orders, never()).transition(any());
+        verify(metrics, never()).accepted(any());
+    }
+
+    @Test
+    @DisplayName("a null caller is refused before anything (Q6)")
+    void nullActor() {
+        Order o = given(awaiting());
+        assertThatThrownBy(() -> service().accept(ref(o), null)).isInstanceOf(NullPointerException.class);
+        org.mockito.Mockito.verifyNoInteractions(guard);
+        verify(orders, never()).lockVisible(any(), any(), any());
     }
 
     @Test
     @DisplayName("an accepted order accepted again: 200, nothing written")
     void repeat() {
         Order o = given(seen(OrderStatus.ACCEPTED, StockState.CONFIRMED, null, null));
-        service().accept(ref(o));
+        service().accept(ref(o), ACTOR);
         verify(orders, never()).transition(any());
         verify(metrics, never()).accepted(any());
     }
@@ -93,17 +121,17 @@ class AcceptOrderServiceTest {
     void refusals() {
         clock = Clock.fixed(DUE, ZoneOffset.UTC);
         Order atDeadline = given(awaiting());
-        assertThatThrownBy(() -> service().accept(ref(atDeadline))).isInstanceOf(StoreDecisionException.class)
+        assertThatThrownBy(() -> service().accept(ref(atDeadline), ACTOR)).isInstanceOf(StoreDecisionException.class)
                 .extracting("code").isEqualTo("ACCEPT_WINDOW_CLOSED");
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
         Order timedOut = given(seen(OrderStatus.REJECTED, StockState.RELEASE_SENT, StoreRejectReason.ACCEPT_TIMEOUT,
                 null));
-        assertThatThrownBy(() -> service().accept(ref(timedOut))).extracting("code")
+        assertThatThrownBy(() -> service().accept(ref(timedOut), ACTOR)).extracting("code")
                 .isEqualTo("ACCEPT_WINDOW_CLOSED");
         Order byStaff = given(seen(OrderStatus.REJECTED, StockState.RELEASED, StoreRejectReason.TOO_BUSY, null));
-        assertThatThrownBy(() -> service().accept(ref(byStaff))).extracting("code").isEqualTo("ORDER_REJECTED");
+        assertThatThrownBy(() -> service().accept(ref(byStaff), ACTOR)).extracting("code").isEqualTo("ORDER_REJECTED");
         Order cancelled = given(seen(OrderStatus.CANCELLED, StockState.RELEASE_SENT, null, null));
-        assertThatThrownBy(() -> service().accept(ref(cancelled))).extracting("code")
+        assertThatThrownBy(() -> service().accept(ref(cancelled), ACTOR)).extracting("code")
                 .isEqualTo("ORDER_NOT_ACCEPTABLE");
         verify(orders, never()).transition(any());
         verify(metrics, never()).accepted(any());
@@ -114,7 +142,7 @@ class AcceptOrderServiceTest {
     void notVisible() {
         Order o = awaiting();
         when(orders.lockVisible(any(), any(), any())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service().accept(ref(o))).isInstanceOf(NotFoundException.class)
+        assertThatThrownBy(() -> service().accept(ref(o), ACTOR)).isInstanceOf(NotFoundException.class)
                 .hasMessage("Order not found");
         verify(orders, never()).transition(any());
     }
@@ -124,7 +152,7 @@ class AcceptOrderServiceTest {
     void missOnLockedRow() {
         Order o = given(awaiting());
         when(orders.transition(any())).thenReturn(false);
-        assertThatThrownBy(() -> service().accept(ref(o))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service().accept(ref(o), ACTOR)).isInstanceOf(IllegalStateException.class);
         verify(metrics, never()).accepted(any());
     }
 }

@@ -1,5 +1,8 @@
 package com.dotran.oms.order.application.service.order;
 
+import java.util.Objects;
+import com.dotran.oms.core.domain.id.UserId;
+import com.dotran.oms.order.application.service.access.StoreAccessGuard;
 import com.dotran.oms.core.annotation.UseCase;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.order.application.command.order.StoreOrderRef;
@@ -31,7 +34,8 @@ import static com.dotran.oms.order.application.service.order.OrderDecisionTransa
 /**
  * Staff accept (BR-ORD-08): decided on the order row locked by merchant and store, then a guarded update that also
  * requires the store and {@code accept_due_at > now}, so the deadline job (which needs {@code <= now}) and an accept
- * can never both apply. No counter, no message: the stock was confirmed at placement.
+ * can never both apply. No counter, no message: the stock was confirmed at placement. The caller's store access is
+ * checked first ({@link StoreAccessGuard}, 404), before the order row is locked; the history row names the caller.
  */
 @UseCase
 @RequiredArgsConstructor
@@ -44,18 +48,21 @@ public class AcceptOrderService implements AcceptOrderUseCase {
     private final StoreOrderViewRepository views;
     private final TransactionTimeoutRepository timeouts;
     private final SagaMetrics metrics;
+    private final StoreAccessGuard guard;
     private final Clock clock;
 
     @Override
     @Transactional(timeout = REST_TIMEOUT_SECONDS)
-    public StoreOrderView accept(StoreOrderRef ref) {
+    public StoreOrderView accept(StoreOrderRef ref, UserId actor) {
+        Objects.requireNonNull(actor, "actor");
         timeouts.applyLocal(LOCK_TIMEOUT, STATEMENT_TIMEOUT);
+        guard.require(actor, ref.merchantId(), ref.storeId());
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS); // as Postgres stores it
         Order order = orders.lockVisible(ref.orderId(), ref.merchantId(), ref.storeId())
                 .orElseThrow(() -> new NotFoundException(StoreOrderQueryService.NOT_FOUND));
         StoreDecisionCheck check = order.acceptCheck(now);
         switch (check) {
-            case APPLY -> apply(order, now);
+            case APPLY -> apply(order, actor, now);
             case ALREADY_DONE -> log.info("Accept repeated: orderId={}", order.id().getValue());
             default -> throw StoreDecisionException.accept(check);
         }
@@ -63,13 +70,13 @@ public class AcceptOrderService implements AcceptOrderUseCase {
                 + order.id().getValue()));
     }
 
-    private void apply(Order order, Instant now) {
+    private void apply(Order order, UserId actor, Instant now) {
         boolean moved = orders.transition(OrderTransition.storeDecision(order.storeId())
                 .orderId(order.id()).merchantId(order.merchantId()).checkoutId(order.checkoutId())
                 .fromStatus(OrderStatus.PLACED).fromStock(StockState.CONFIRMED)
                 .toStatus(OrderStatus.ACCEPTED).toStock(StockState.CONFIRMED).now(now).dueAfter(now)
                 .acceptedAt(now).decidedAt(now).promisedReadyAt(order.acceptance().promisedReadyAt(now))
-                .actor(STORE).reason(STORE_ACCEPT)
+                .actor(STORE).reason(STORE_ACCEPT).actorUserId(actor)
                 .build());
         if (!moved) {
             throw new IllegalStateException("Locked order not acceptable: orderId=" + order.id().getValue());

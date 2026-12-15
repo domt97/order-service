@@ -285,4 +285,41 @@ class StoreAccessSqlIT extends PostgresIT {
             throw new IllegalStateException(e);
         }
     }
+
+    private boolean mayAct(String user, MerchantId m, StoreId store) {
+        return inTx(() -> repository.mayAct(UserId.of(user), m, store));
+    }
+
+    @Test
+    @DisplayName("mayAct: an active member with the store or all stores yes; another store, inactive, another merchant, another user, no row no")
+    void mayAct() {
+        grantAccess("kc-staff", merchant.getValue(), "STAFF", false, true, s1.getValue());
+        grantAccess("kc-owner", merchant.getValue(), "OWNER", true, true);
+        grantAccess("kc-gone", merchant.getValue(), "STAFF", false, false);
+        MerchantId other = MerchantId.of(UUID.randomUUID());
+        grantAccess("kc-elsewhere", other.getValue(), "STAFF", false, true, s1.getValue());
+
+        assertThat(mayAct("kc-staff", merchant, s1)).isTrue();
+        assertThat(mayAct("kc-owner", merchant, s2)).isTrue();
+        assertThat(mayAct("kc-staff", merchant, s2)).as("store not listed").isFalse();
+        assertThat(mayAct("kc-gone", merchant, s1)).as("inactive").isFalse();
+        assertThat(mayAct("kc-elsewhere", merchant, s1)).as("member of another merchant").isFalse();
+        assertThat(mayAct("kc-staff", other, s1)).as("same store id, another merchant").isFalse();
+        assertThat(mayAct("kc-nobody", merchant, s1)).as("no row").isFalse();
+        assertThat(mayAct("kc-owner", other, s1)).as("OWNER of M asking for another merchant").isFalse();
+    }
+
+    @Test
+    @DisplayName("the access query uses uk_store_access_user_merchant (seq scans off)")
+    void mayActPlan() {
+        String plan = tx.execute(st -> {
+            jdbc.execute("SET LOCAL enable_seqscan = off");
+            return String.join("\n", new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc)
+                    .queryForList("EXPLAIN " + StoreAccessPersistenceAdapter.MAY_ACT,
+                            new org.springframework.jdbc.core.namedparam.MapSqlParameterSource()
+                                    .addValue("userId", "kc-x").addValue("merchantId", merchant.getValue())
+                                    .addValue("storeId", s1.getValue()), String.class));
+        });
+        assertThat(plan).contains("uk_store_access_user_merchant");
+    }
 }

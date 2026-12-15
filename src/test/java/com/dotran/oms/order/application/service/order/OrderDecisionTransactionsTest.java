@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.service.order;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.application.config.StockSagaProperties;
 import com.dotran.oms.order.application.event.OutboxMessage;
 import com.dotran.oms.order.application.event.StockCommandFactory;
@@ -52,7 +53,7 @@ class OrderDecisionTransactionsTest {
         when(orders.transition(any())).thenReturn(true);
         when(counters.giveBack(o.storeId(), o.localDate(), o.merchantId())).thenReturn(true);
 
-        decisions.reject(o, "STORE", StoreRejectReason.OUT_OF_STOCK, "STORE_REJECTED", NOW);
+        decisions.reject(o, "STORE", UserId.of("kc-hoa"), StoreRejectReason.OUT_OF_STOCK, "STORE_REJECTED", NOW);
 
         ArgumentCaptor<OrderTransition> t = ArgumentCaptor.forClass(OrderTransition.class);
         verify(orders).transition(t.capture());
@@ -68,6 +69,7 @@ class OrderDecisionTransactionsTest {
         assertThat(v.decidedAt()).isEqualTo(NOW);
         assertThat(v.actor()).isEqualTo("STORE");
         assertThat(v.reason()).isEqualTo("OUT_OF_STOCK");
+        assertThat(v.actorUserId()).isEqualTo(UserId.of("kc-hoa"));
         ArgumentCaptor<List<OutboxMessage>> sent = ArgumentCaptor.forClass(List.class);
         verify(outbox).saveAll(sent.capture());
         assertThat(sent.getValue()).singleElement().satisfies(m ->
@@ -81,7 +83,7 @@ class OrderDecisionTransactionsTest {
     void giveBackMissed() {
         Order o = awaiting();
         when(orders.transition(any())).thenReturn(true);
-        decisions.reject(o, "SYSTEM", StoreRejectReason.ACCEPT_TIMEOUT, "ACCEPT_TIMEOUT", NOW);
+        decisions.reject(o, "SYSTEM", null, StoreRejectReason.ACCEPT_TIMEOUT, "ACCEPT_TIMEOUT", NOW);
         verify(metrics).counterGiveBackMissed();
         verify(outbox).saveAll(any());
     }
@@ -90,9 +92,20 @@ class OrderDecisionTransactionsTest {
     @DisplayName("the guarded update misses on the locked row: throws before the slot or the Release")
     void miss() {
         when(orders.transition(any())).thenReturn(false);
-        assertThatThrownBy(() -> decisions.reject(awaiting(), "STORE", StoreRejectReason.OTHER, "STORE_REJECTED", NOW))
+        assertThatThrownBy(() -> decisions.reject(awaiting(), "STORE", UserId.of("kc-hoa"), StoreRejectReason.OTHER,
+                "STORE_REJECTED", NOW))
                 .isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(counters, outbox);
+    }
+
+    @Test
+    @DisplayName("Q6: a STORE reject without its user, or a SYSTEM reject with one → IllegalArgumentException, nothing written")
+    void actorUserRequiredForStoreOnly() {
+        assertThatThrownBy(() -> decisions.reject(awaiting(), "STORE", null, StoreRejectReason.OTHER, "STORE_REJECTED",
+                NOW)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> decisions.reject(awaiting(), "SYSTEM", UserId.of("kc-hoa"),
+                StoreRejectReason.ACCEPT_TIMEOUT, "ACCEPT_TIMEOUT", NOW)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(orders, counters, outbox);
     }
 
     @Test

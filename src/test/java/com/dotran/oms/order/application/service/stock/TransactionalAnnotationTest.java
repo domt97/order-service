@@ -56,15 +56,18 @@ class TransactionalAnnotationTest {
         Class<?> query = com.dotran.oms.order.application.service.order.StoreOrderQueryService.class;
         for (Method m : new Method[]{
                 query.getMethod("list", com.dotran.oms.order.application.command.order.ListStoreOrdersCmd.class),
-                query.getMethod("get", com.dotran.oms.order.application.command.order.StoreOrderRef.class)}) {
+                query.getMethod("get", com.dotran.oms.order.application.command.order.StoreOrderRef.class,
+                        com.dotran.oms.core.domain.id.UserId.class)}) {
             assertThat(m.getAnnotation(Transactional.class).timeout()).as(m.getName()).isEqualTo(5);
             assertThat(m.getAnnotation(Transactional.class).readOnly()).as(m.getName()).isTrue();
         }
         assertThat(com.dotran.oms.order.application.service.order.AcceptOrderService.class
-                .getMethod("accept", com.dotran.oms.order.application.command.order.StoreOrderRef.class)
+                .getMethod("accept", com.dotran.oms.order.application.command.order.StoreOrderRef.class,
+                        com.dotran.oms.core.domain.id.UserId.class)
                 .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
         assertThat(com.dotran.oms.order.application.service.order.RejectOrderService.class
-                .getMethod("reject", com.dotran.oms.order.application.command.order.StoreOrderRef.class, String.class)
+                .getMethod("reject", com.dotran.oms.order.application.command.order.StoreOrderRef.class, String.class,
+                        com.dotran.oms.core.domain.id.UserId.class)
                 .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
         Method reject = Arrays.stream(com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class
                 .getMethods()).filter(m -> m.getName().equals("reject")).findFirst().orElseThrow();
