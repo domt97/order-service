@@ -12,3 +12,10 @@ oms:
     jwk-set-uri: http://localhost:8180/realms/oms/protocol/openid-connect/certs
     # Swagger UI and /api-docs without a token, locally only.
     public-docs: true
+
+app:
+  clients:
+    service-token:
+      uri: http://localhost:8180/realms/oms/protocol/openid-connect/token
+      # docker/keycloak/secrets/keycloak.env.example of the development repo.
+      client-secret: ${ORDER_SERVICE_CLIENT_SECRET:local-order-service-secret}

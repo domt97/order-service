@@ -132,6 +132,16 @@ Reasons are distinct and sorted (store, SKU, code).
   `/internal` endpoint yet: one added later starts closed). Every other path is denied, except the API docs with
   `public-docs` (localdev) and actuator health and metrics on the management port. `issuer-uri` and `jwk-set-uri` have no
   default: the service does not start without them. `@CurrentUser UserId` on the four store-order handlers.
+- **Our own token** (`infrastructure/client/ServiceTokenClient`, `app.clients.service-token`): stores-service answers
+  `order-quote` only to a service token (audience `oms-internal`) of a client it names. order-service gets one with the
+  client-credentials grant (client `order-service`, Basic header) when a quote needs it, keeps it in memory, renews it from
+  30 s before its end (at most one try per 5 s after a failure; other callers
+  do not wait for it, the renewing one at most 2 s or half its time left) and drops it on a 401. A fetch ends after 2 s as a
+  whole, inside `quote-budget`. No token → stores-service is not called → `STORE_UNAVAILABLE`: with the identity provider
+  down for longer than the held token lasts (30 s to 5 min), new checkouts are rejected. `OMS_SERVICE_TOKEN_URI` and
+  `ORDER_SERVICE_CLIENT_SECRET` have no default outside `localdev`: the service does not start without them. The token goes
+  on the order-quote request only, never on the shared `RestClient.Builder`. To run order-service without it, stores-service
+  must be on `internal-mode: OPEN` **and** this code reverted: OPEN alone still checks a token that is sent.
 - **`StoreAccessGuard`** (`application/service/access`) runs first in each of the four use cases, inside their
   transaction and before any order row is locked (reject checks its code first, 400): `StoreAccessRepository.mayAct` =
   the caller's `store_access` row for the merchant is active and covers the store (`all_stores`, or the store in
@@ -170,7 +180,7 @@ Reasons are distinct and sorted (store, SKU, code).
 ### Metrics and alerts
 Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics` (port
 9068). Tags never carry an id. Security: `order.security.denied{reason}` (MISSING_TOKEN, INVALID_TOKEN, FORBIDDEN,
-KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags). There is no alert backend yet; define these with it: any record in `MerchantMemberChanged.DLT`;
+KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
 `order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
@@ -199,7 +209,7 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
 | | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics` |
 | | `infrastructure/security` | `SecurityConfig`, `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
-| | `infrastructure/client`, `config` | `StoresOrderQuoteClient`; Kafka error handling, the decoder bean, listener and scheduling config, properties |
+| | `infrastructure/client`, `config` | `StoresOrderQuoteClient`, `ServiceTokenClient`; Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
 ## Logging (MDC)
 
@@ -286,7 +296,8 @@ Infra from the `development` repo (database `orders` from `docker/postgres/init/
 `./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8068/swagger-ui.html`,
 OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `core`; open with `public-docs` in
 localdev only), actuator at `http://localhost:9068/actuator/health`. Localdev signs in against the `development` repo's
-Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI` are required.
+Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SECURITY_JWK_SET_URI`, `OMS_SERVICE_TOKEN_URI` and
+`ORDER_SERVICE_CLIENT_SECRET` are required.
 
 ## Pitfalls
 
@@ -333,6 +344,9 @@ Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI` and `OMS_
   (`ManagementPortRequestMatcher`).
 - `excluded` id sets bind as `CAST(:excluded AS uuid[])` from a `{a,b}` literal (`JdbcValues.uuidArray`); an empty
   set binds `'{}'`.
+- **Never lower the loggers `sun.net.www.protocol.http.HttpURLConnection` and `org.springframework.web.client`** (pinned at
+  INFO in `application.yaml`): the first prints request headers at DEBUG, the service token with them. The startup stops
+  when the JDK `HttpClient`'s own logging is switched on, which no logger level can stop. `SecretLoggingDebugTest`.
 - Spring 6.1 `RestClient` has no per-request timeout: `StoresOrderQuoteClient` builds a `SimpleClientHttpRequestFactory`
   per call (connect and read timeouts = min(configured, budget left)) on `builder.clone()`, which keeps the
   X-Request-Id interceptor. Do not switch to `JdkClientHttpRequestFactory`: its timeout ends when the headers arrive,

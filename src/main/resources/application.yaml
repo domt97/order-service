@@ -148,6 +148,16 @@ app:
       connect-timeout: ${STORES_CONNECT_TIMEOUT:PT1S}
       # Per call, capped by what is left of quote-budget.
       read-timeout: ${STORES_READ_TIMEOUT:PT3S}
+    # order-service's own token (client credentials, audience oms-internal) for the internal calls above. No defaults: a
+    # missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
+    service-token:
+      client-id: order-service
+      client-secret: ${ORDER_SERVICE_CLIENT_SECRET}
+      # The identity provider's token endpoint, e.g. https://<host>/realms/oms/protocol/openid-connect/token.
+      uri: ${OMS_SERVICE_TOKEN_URI}
+      connect-timeout: PT1S
+      # One fetch as a whole, capped by what is left of quote-budget.
+      call-timeout: PT2S
   # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...) and the order id of
   # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}.
   logging:
@@ -178,6 +188,10 @@ logging:
     correlation: "[%X] "
   level:
     root: INFO
+    # Never lower these two, whatever the root level is: the JDK's HttpURLConnection logs request headers at FINE, and
+    # the order-quote call carries a service token.
+    "[sun.net.www.protocol.http.HttpURLConnection]": INFO
+    "[org.springframework.web.client]": INFO
     org:
       hibernate:
         SQL: OFF
