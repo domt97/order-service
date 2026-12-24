@@ -31,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "management.server.port=0",
         "oms.security.issuer-uri=http://idp.invalid/realms/oms",
         "oms.security.jwk-set-uri=http://idp.invalid/realms/oms/certs",
+        "app.clients.service-token.uri=http://idp.invalid/realms/oms/token",
+        "app.clients.service-token.client-secret=not-used",
         "app.kafka.place-checkout.enabled=false",
         "app.kafka.stock-replies.enabled=false",
         "app.kafka.merchant-members.enabled=false"
@@ -68,6 +70,7 @@ class ManagementPortIT {
         assertThat(status(managementPort, "/actuator/health", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics/order.access.denied", null)).isEqualTo(200);
+        assertThat(status(managementPort, "/actuator/metrics/order.service.token.failures", null)).isEqualTo(200);
         assertThat(status(managementPort, "/nope", null)).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/health", "Bearer garbage")).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/env", null)).isEqualTo(401);

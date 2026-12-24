@@ -4,7 +4,9 @@ import com.dotran.oms.core.logging.MdcKeys;
 import com.dotran.oms.core.logging.MdcScope;
 import com.dotran.oms.core.rest.client.RequestIdClientConfig;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -15,11 +17,13 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,15 +48,20 @@ class StoresOrderQuoteClientTest {
     private HttpServer server;
     private final Map<String, AtomicInteger> calls = new ConcurrentHashMap<>();
     private final Map<String, String> requestIds = new ConcurrentHashMap<>();
+    private final Map<String, List<String>> authorizations = new ConcurrentHashMap<>();
+    private StubTokenServer idp;
     private final UUID product = UUID.randomUUID();
 
     @BeforeEach
     void start() throws IOException {
+        idp = new StubTokenServer();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             String[] path = exchange.getRequestURI().getPath().split("/");
             String store = path[path.length - 2];
             int n = calls.computeIfAbsent(store, k -> new AtomicInteger()).incrementAndGet();
+            authorizations.computeIfAbsent(store, k -> new CopyOnWriteArrayList<>())
+                    .add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
             String requestId = exchange.getRequestHeaders().getFirst("X-Request-Id");
             if (requestId != null) {
                 requestIds.put(store, requestId);
@@ -64,6 +73,11 @@ class StoresOrderQuoteClientTest {
                 case "404" -> status = 404;
                 case "400" -> status = 400;
                 case "401" -> status = 401;
+                case "403" -> status = 403;
+                case "401then200" -> {
+                    status = n == 1 ? 401 : 200;
+                    body = n == 1 ? "" : OK_BODY.formatted(store, product);
+                }
                 case "503" -> status = 503;
                 case "503then200" -> {
                     status = n == 1 ? 503 : 200;
@@ -122,6 +136,7 @@ class StoresOrderQuoteClientTest {
     @AfterEach
     void stop() {
         server.stop(0);
+        idp.close();
     }
 
     private final Map<String, String> behaviours = new ConcurrentHashMap<>();
@@ -140,11 +155,15 @@ class StoresOrderQuoteClientTest {
         return client("http://127.0.0.1:" + server.getAddress().getPort(), readTimeout);
     }
 
-    private static StoresOrderQuoteClient client(String baseUrl, Duration readTimeout) {
-        RestClient.Builder builder = RestClient.builder();
+    private StoresOrderQuoteClient client(String baseUrl, Duration readTimeout) {
+        return client(RestClient.builder(), baseUrl, readTimeout);
+    }
+
+    private StoresOrderQuoteClient client(RestClient.Builder builder, String baseUrl, Duration readTimeout) {
         new RequestIdClientConfig().requestIdRestClientCustomizer().customize(builder);
         return new StoresOrderQuoteClient(builder, new StoresClientProperties(baseUrl, Duration.ofSeconds(1),
-                readTimeout));
+                readTimeout), new ServiceTokenClient(idp.properties(Duration.ofSeconds(2)), new ObjectMapper(),
+                Clock.systemUTC(), new SimpleMeterRegistry()));
     }
 
     private static void sleep(long ms) {
@@ -200,17 +219,79 @@ class StoresOrderQuoteClientTest {
     }
 
     @Test
-    @DisplayName("404 → NotFound, 400 → BadRequest, 401 → Unavailable; each called once")
+    @DisplayName("404 → NotFound, 400 → BadRequest, 403 (this client may not call it) → Unavailable; each called once")
     void statuses() {
         StoresOrderQuoteClient client = client(Duration.ofSeconds(3));
         UUID notFound = storeWith("404");
         UUID bad = storeWith("400");
-        UUID unauthorized = storeWith("401");
+        UUID forbidden = storeWith("403");
         assertThat(client.quote(MERCHANT, notFound, List.of(), Duration.ofSeconds(20))).isInstanceOf(QuoteResult.NotFound.class);
         assertThat(client.quote(MERCHANT, bad, List.of(), Duration.ofSeconds(20))).isInstanceOf(QuoteResult.BadRequest.class);
-        assertThat(client.quote(MERCHANT, unauthorized, List.of(), Duration.ofSeconds(20)))
+        assertThat(client.quote(MERCHANT, forbidden, List.of(), Duration.ofSeconds(20)))
                 .isInstanceOf(QuoteResult.Unavailable.class);
-        assertThat(List.of(notFound, bad, unauthorized)).allSatisfy(s -> assertThat(calls.get(s.toString()).get()).isEqualTo(1));
+        assertThat(List.of(notFound, bad, forbidden)).allSatisfy(s -> assertThat(calls.get(s.toString()).get()).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("our own token is sent, one fetch for several quotes; the shared builder stays without it")
+    void sendsTheServiceToken() {
+        RestClient.Builder shared = RestClient.builder();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        StoresOrderQuoteClient client = client(shared, baseUrl, Duration.ofSeconds(3));
+        UUID first = storeWith("ok");
+        UUID second = storeWith("ok");
+        client.quote(MERCHANT, first, List.of("TS-M"), Duration.ofSeconds(20));
+        client.quote(MERCHANT, second, List.of("TS-M"), Duration.ofSeconds(20));
+        assertThat(authorizations.get(first.toString())).containsExactly("Bearer token-1");
+        assertThat(authorizations.get(second.toString())).containsExactly("Bearer token-1");
+
+        UUID other = storeWith("ok");
+        shared.build().get().uri(baseUrl + "/x/" + other + "/y").retrieve().toBodilessEntity();
+        assertThat(authorizations.get(other.toString())).containsExactly("null");
+    }
+
+    @Test
+    @DisplayName("401 → a new token and one more call: 200 → Ok; 401 again → Unavailable after 2 calls")
+    void refusedToken() {
+        StoresOrderQuoteClient client = client(Duration.ofSeconds(3));
+        UUID once = storeWith("401then200");
+        assertThat(client.quote(MERCHANT, once, List.of("TS-M"), Duration.ofSeconds(20))).isInstanceOf(QuoteResult.Ok.class);
+        assertThat(authorizations.get(once.toString())).containsExactly("Bearer token-1", "Bearer token-2");
+
+        UUID always = storeWith("401");
+        assertThat(client.quote(MERCHANT, always, List.of(), Duration.ofSeconds(20)))
+                .isInstanceOfSatisfying(QuoteResult.Unavailable.class, u -> assertThat(u.why()).isEqualTo("HTTP 401"));
+        assertThat(authorizations.get(always.toString())).containsExactly("Bearer token-2", "Bearer token-3");
+    }
+
+    @Test
+    @DisplayName("no token → stores-service is not called; the fetch is tried twice, and a second one that works is used")
+    void noToken() {
+        idp.answer = (exchange, call) -> StubTokenServer.respond(exchange, 503, "");
+        UUID store = storeWith("ok");
+        assertThat(client(Duration.ofSeconds(3)).quote(MERCHANT, store, List.of(), Duration.ofSeconds(20)))
+                .isInstanceOfSatisfying(QuoteResult.Unavailable.class,
+                        u -> assertThat(u.why()).isEqualTo("no service token"));
+        assertThat(calls.get(store.toString())).isNull();
+        assertThat(idp.calls).hasValue(2);
+
+        idp.answer = (exchange, call) -> StubTokenServer.respond(exchange, call == 3 ? 503 : 200,
+                StubTokenServer.grant("token-" + call, 300));
+        assertThat(client(Duration.ofSeconds(3)).quote(MERCHANT, store, List.of("TS-M"), Duration.ofSeconds(20)))
+                .isInstanceOf(QuoteResult.Ok.class);
+        assertThat(authorizations.get(store.toString())).containsExactly("Bearer token-4");
+    }
+
+    @Test
+    @DisplayName("a token that takes the whole time left ends the quote in time, without a call")
+    void slowToken() {
+        idp.answer = (exchange, call) -> StubTokenServer.pause(3_000);
+        UUID store = storeWith("ok");
+        long start = System.nanoTime();
+        assertThat(client(Duration.ofSeconds(3)).quote(MERCHANT, store, List.of(), Duration.ofMillis(400)))
+                .isInstanceOf(QuoteResult.Unavailable.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1_500));
+        assertThat(calls.get(store.toString())).isNull();
     }
 
     @Test

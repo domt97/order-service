@@ -28,7 +28,11 @@ import java.util.UUID;
  * no per-request timeout: each call gets its own {@link SimpleClientHttpRequestFactory} with connect = min(connect-timeout,
  * time left) and read = min(read-timeout, time left). Its read timeout is the socket timeout, so it bounds every read,
  * the response body included (the JDK HttpClient factory's timeout ends when the headers arrive, so a body that stalls
- * after them would block the listener without a limit). One retry on a connection failure or a 5xx, if time is left.
+ * after them would block the listener without a limit).
+ * <p>
+ * Every call carries order-service's own token ({@link ServiceTokenClient}), set on the request and never on the shared
+ * builder. At most two attempts, if time is left: the second after a connection failure, a 5xx, no token, or a 401 (the
+ * refused token is dropped first). Without a token stores-service is not called.
  */
 @Component
 @Slf4j
@@ -39,23 +43,34 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
 
     private final RestClient.Builder builder;
     private final StoresClientProperties properties;
+    private final ServiceTokenClient serviceToken;
 
-    public StoresOrderQuoteClient(RestClient.Builder builder, StoresClientProperties properties) {
+    public StoresOrderQuoteClient(RestClient.Builder builder, StoresClientProperties properties,
+                                  ServiceTokenClient serviceToken) {
         this.builder = builder;
         this.properties = properties;
+        this.serviceToken = serviceToken;
     }
 
     @Override
     public QuoteResult quote(UUID merchantId, UUID storeId, List<String> skus, Duration timeLeft) {
         long deadline = System.nanoTime() + timeLeft.toNanos();
-        Attempt first = attempt(merchantId, storeId, skus, left(deadline));
+        Attempt first = attempt(merchantId, storeId, skus, deadline);
         if (!first.retry() || left(deadline).compareTo(MIN_CALL_TIME) < 0) {
             return first.result();
         }
-        return attempt(merchantId, storeId, skus, left(deadline)).result();
+        return attempt(merchantId, storeId, skus, deadline).result();
     }
 
-    private Attempt attempt(UUID merchantId, UUID storeId, List<String> skus, Duration timeLeft) {
+    private Attempt attempt(UUID merchantId, UUID storeId, List<String> skus, long deadline) {
+        if (left(deadline).compareTo(MIN_CALL_TIME) < 0) {
+            return new Attempt(new QuoteResult.Unavailable("no time left"), false);
+        }
+        String token = serviceToken.token(left(deadline)).orElse(null);
+        if (token == null) {
+            return new Attempt(new QuoteResult.Unavailable("no service token"), true);
+        }
+        Duration timeLeft = left(deadline); // the token may have taken some
         if (timeLeft.compareTo(MIN_CALL_TIME) < 0) {
             return new Attempt(new QuoteResult.Unavailable("no time left"), false);
         }
@@ -66,6 +81,7 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
         try {
             return client.post()
                     .uri(PATH, merchantId, storeId)
+                    .headers(headers -> headers.setBearerAuth(token))
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(new OrderQuoteRequest(skus))
                     .exchange((request, response) -> {
@@ -79,6 +95,12 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
                         }
                         if (status.is5xxServerError()) {
                             return new Attempt(new QuoteResult.Unavailable("HTTP " + status.value()), true);
+                        }
+                        if (status.value() == 401) {
+                            // Also when the signing keys were changed: a new token may pass.
+                            serviceToken.refused(token);
+                            log.error("order-quote refused our service token (401) for storeId={}", storeId);
+                            return new Attempt(new QuoteResult.Unavailable("HTTP 401"), true);
                         }
                         if (!status.is2xxSuccessful()) {
                             log.error("order-quote answered {} for storeId={}", status.value(), storeId);

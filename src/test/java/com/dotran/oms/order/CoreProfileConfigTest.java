@@ -99,4 +99,16 @@ class CoreProfileConfigTest {
             assertThat(env.getProperty("app.acceptance.job.run-budget")).isEqualTo("PT5S");
         });
     }
+
+    @Test
+    @DisplayName("the loggers that would print the service token stay at INFO, whatever the root level")
+    void secretLoggersPinned() {
+        runner.withPropertyValues("logging.level.root=DEBUG").run(context -> {
+            Environment env = context.getEnvironment();
+            for (String logger : new String[]{"sun.net.www.protocol.http.HttpURLConnection",
+                    "org.springframework.web.client"}) {
+                assertThat(env.getProperty("logging.level[" + logger + "]")).as(logger).isEqualTo("INFO");
+            }
+        });
+    }
 }
