@@ -323,6 +323,8 @@ OpenAPI JSON at `/api-docs` (from oms-core's `application-core.yaml`, profile `c
 localdev only), actuator at `http://localhost:9068/actuator/health`. Localdev signs in against the `development` repo's
 Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SECURITY_JWK_SET_URI`, `OMS_SERVICE_TOKEN_URI` and
 `ORDER_SERVICE_CLIENT_SECRET` are required.
+In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `development`'s `docker/apps.sh up` builds and starts it with the other services
+(its `docs/local-apps.md`). A setting with a `localhost` default needs its container address in that repo's `docker-compose.apps.yml`.
 
 ## Pitfalls
 
