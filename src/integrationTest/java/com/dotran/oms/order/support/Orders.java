@@ -41,7 +41,13 @@ public final class Orders {
 
     public static OrderLine line(String sku, String price, int qty) {
         return OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), sku, "Product " + sku, "M", qty,
-                new BigDecimal(price), "VND", 0);
+                new BigDecimal(price), "VND", 0, null);
+    }
+
+    /** A line with the shopper's note (BR-CRT-09). */
+    public static OrderLine line(String sku, String price, int qty, String note) {
+        return OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), sku, "Product " + sku, "M", qty,
+                new BigDecimal(price), "VND", 0, note);
     }
 
     public static Order pending(CheckoutId checkout, UUID customer, UUID merchant, UUID store, Instant now,

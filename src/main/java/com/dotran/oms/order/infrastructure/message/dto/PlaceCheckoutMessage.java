@@ -10,7 +10,7 @@ import java.util.List;
  * contracts/events/PlaceCheckout.schema.json). Ids and instants are kept as text so a wrong value becomes
  * INVALID_REQUEST (or a DLT for the key fields) in {@code PlaceCheckoutMapping}, not a parse failure. Numbers are
  * {@code BigDecimal}: Jackson would turn 3.7 into an int 3 (a wrong checkout key or quantity). Personal data
- * (delivery): never logged, never in {@code toString} of a log line.
+ * (delivery, the lines' notes): never logged, never in {@code toString} of a log line.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record PlaceCheckoutMessage(String eventId, String eventType, String occurredAt, String customerId, String cartId,
@@ -40,6 +40,12 @@ public record PlaceCheckoutMessage(String eventId, String eventType, String occu
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Line(String lineId, String productId, String sku, BigDecimal quantity) {
+    public record Line(String lineId, String productId, String sku, BigDecimal quantity, String note) {
+
+        @Override
+        public String toString() {
+            return "Line[lineId=" + lineId + ", productId=" + productId + ", sku=" + sku + ", quantity=" + quantity
+                    + ", note=" + (note == null ? null : "[redacted]") + "]";
+        }
     }
 }

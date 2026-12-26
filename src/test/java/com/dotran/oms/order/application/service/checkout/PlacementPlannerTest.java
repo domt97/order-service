@@ -40,4 +40,18 @@ class PlacementPlannerTest {
         assertThat(plan.orders()).singleElement().satisfies(s ->
                 assertThat(s.acceptance()).isEqualTo(Acceptance.snapshot(autoAccept, stored)));
     }
+
+    @ParameterizedTest(name = "note={0}")
+    @CsvSource(nullValues = "null", value = {"null", "' no ice '"})
+    void noteCopied(String note) {
+        PlaceCheckoutCmd cmd = Checkouts.valid().stores(List.of(
+                Checkouts.store(Checkouts.STORE, Checkouts.line("TS-M", note)))).build();
+        Checkout checkout = Checkout.pending(CustomerId.of(Checkouts.CUSTOMER), CartId.of(UUID.randomUUID()), 3,
+                "a".repeat(64), EventId.of(UUID.randomUUID()), Checkouts.NOW, Checkouts.NOW,
+                Checkouts.NOW.plusSeconds(150));
+        var plan = new PlacementPlanner().plan(checkout, cmd, Map.of(Checkouts.STORE, quote(false, null)),
+                Checkouts.NOW);
+        assertThat(plan.orders()).singleElement().satisfies(o -> assertThat(o.lines()).singleElement()
+                .satisfies(l -> assertThat(l.note()).isEqualTo(note)));
+    }
 }

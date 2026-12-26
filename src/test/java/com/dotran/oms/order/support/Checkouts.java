@@ -23,7 +23,11 @@ public final class Checkouts {
     }
 
     public static PlaceCheckoutCmd.Line line(String sku) {
-        return new PlaceCheckoutCmd.Line(UUID.randomUUID(), PRODUCT, sku, 1);
+        return line(sku, null);
+    }
+
+    public static PlaceCheckoutCmd.Line line(String sku, String note) {
+        return new PlaceCheckoutCmd.Line(UUID.randomUUID(), PRODUCT, sku, 1, note);
     }
 
     public static PlaceCheckoutCmd.Store store(UUID storeId, PlaceCheckoutCmd.Line... lines) {

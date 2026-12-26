@@ -108,7 +108,8 @@ class StoreOrderControllerTest {
         return new StoreOrderView(ORDER, "HCM01-261126-001", status, NOW.minusSeconds(400), NOW.minusSeconds(180),
                 NOW.plusSeconds(120), null, null, null, status == OrderStatus.REJECTED ? StoreRejectReason.TOO_BUSY
                 : null, "VND", new BigDecimal("32000"), null, List.of(new StoreOrderView.Line("TS-M", "Tee", "M", 2,
-                new BigDecimal("10000"), new BigDecimal("20000"))));
+                new BigDecimal("10000"), new BigDecimal("20000"), "no ice"),
+                new StoreOrderView.Line("TS-L", "Tee", "L", 1, new BigDecimal("12000"), new BigDecimal("12000"), null)));
     }
 
     private StoreOrderRef ref() {
@@ -143,6 +144,8 @@ class StoreOrderControllerTest {
                 .andExpect(jsonPath("$.items[0].status").value("PLACED"))
                 .andExpect(jsonPath("$.items[0].acceptDueAt").value("2026-11-26T10:02:00Z"))
                 .andExpect(jsonPath("$.items[0].lines[0].sku").value("TS-M"))
+                .andExpect(jsonPath("$.items[0].lines[0].note").value("no ice"))
+                .andExpect(jsonPath("$.items[0].lines[1].note").isEmpty())
                 .andExpect(jsonPath("$.nextCursor").value(StoreOrderCursorCodec.encode(next)))
                 .andExpect(jsonPath("$.serverTime").value("2026-11-26T10:00:00Z"));
         ArgumentCaptor<ListStoreOrdersCmd> cmd = ArgumentCaptor.forClass(ListStoreOrdersCmd.class);
@@ -186,6 +189,7 @@ class StoreOrderControllerTest {
         when(getOrder.get(ref(), ACTOR)).thenReturn(view(OrderStatus.ACCEPTED));
         String body = mvc.perform(get(BASE + "/" + ORDER)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderNumber").value("HCM01-261126-001"))
+                .andExpect(jsonPath("$.lines[0].note").value("no ice"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(body).doesNotContain("recipient", "phone", "line1", "address", "customer", "delivery\"");
 
@@ -214,7 +218,8 @@ class StoreOrderControllerTest {
     void accept() throws Exception {
         when(acceptOrder.accept(ref(), ACTOR)).thenReturn(view(OrderStatus.ACCEPTED));
         mvc.perform(post(BASE + "/" + ORDER + "/accept")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.lines[0].note").value("no ice"));
         for (StoreDecisionCheck check : new StoreDecisionCheck[]{StoreDecisionCheck.WINDOW_CLOSED,
                 StoreDecisionCheck.REJECTED_BY_STORE, StoreDecisionCheck.NOT_ALLOWED}) {
             StoreDecisionException ex = StoreDecisionException.accept(check);
@@ -229,7 +234,8 @@ class StoreOrderControllerTest {
         when(rejectOrder.reject(ref(), "TOO_BUSY", ACTOR)).thenReturn(view(OrderStatus.REJECTED));
         mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"TOO_BUSY\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.rejectReason").value("TOO_BUSY"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rejectReason").value("TOO_BUSY"))
+                .andExpect(jsonPath("$.lines[0].note").value("no ice"));
         when(rejectOrder.reject(ref(), "OTHER", ACTOR)).thenThrow(StoreDecisionException.reject(StoreDecisionCheck.ACCEPTED));
         assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/reject").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reason\":\"OTHER\"}")).andReturn(), 409, "ORDER_ACCEPTED");
@@ -292,5 +298,14 @@ class StoreOrderControllerTest {
         assertErrorResponse(r, 405, null);
         assertThat(r.getResponse().getContentAsString()).doesNotContain("\"code\"");
         assertThat(r.getResponse().getHeader("Allow")).contains("POST");
+    }
+
+    @Test
+    @DisplayName("neither the view nor the response prints a note (Spring MVC logs a response's text at DEBUG)")
+    void noteNotPrinted() {
+        StoreOrderView view = view(OrderStatus.PLACED);
+        for (Object printed : new Object[]{view, new StoreOrderRestMapper().toResponse(view)}) {
+            assertThat(printed.toString()).contains("sku=TS-M", "note=[redacted]", "note=null").doesNotContain("no ice");
+        }
     }
 }

@@ -41,7 +41,7 @@ class ContentHashTest {
     void changesWithContent() {
         PlaceCheckoutCmd.Line a = line("A");
         String base = ContentHash.of(Checkouts.valid().stores(List.of(store(STORE, a))).build());
-        PlaceCheckoutCmd.Line moreOfA = new PlaceCheckoutCmd.Line(a.lineId(), a.productId(), "A", 2);
+        PlaceCheckoutCmd.Line moreOfA = new PlaceCheckoutCmd.Line(a.lineId(), a.productId(), "A", 2, null);
         assertThat(ContentHash.of(Checkouts.valid().stores(List.of(store(STORE, moreOfA))).build())).isNotEqualTo(base);
         assertThat(ContentHash.of(Checkouts.valid().stores(List.of(store(STORE, a, line("B")))).build()))
                 .isNotEqualTo(base);
@@ -76,7 +76,7 @@ class ContentHashTest {
     void lineIdInHash() {
         PlaceCheckoutCmd.Line a = line("A");
         PlaceCheckoutCmd.Line sameButOtherId = new PlaceCheckoutCmd.Line(UUID.randomUUID(), a.productId(), "A",
-                a.quantity());
+                a.quantity(), null);
         assertThat(ContentHash.of(Checkouts.valid().stores(List.of(store(STORE, a))).build()))
                 .isNotEqualTo(ContentHash.of(Checkouts.valid().stores(List.of(store(STORE, sameButOtherId))).build()));
     }
@@ -90,5 +90,34 @@ class ContentHashTest {
                 "X", "VN", null), "N", "1");
         assertThat(ContentHash.of(Checkouts.valid().delivery(ab).build()))
                 .isNotEqualTo(ContentHash.of(Checkouts.valid().delivery(a).build()));
+    }
+
+    /** Fixed ids: the hash of this command never changes between runs. The notes are on two lines of one store. */
+    private static PlaceCheckoutCmd fixed(String noteA, String noteB) {
+        PlaceCheckoutCmd.Line a = new PlaceCheckoutCmd.Line(UUID.fromString("00000000-0000-0000-0000-0000000f0001"),
+                Checkouts.PRODUCT, "MILK-1L", 2, noteA);
+        PlaceCheckoutCmd.Line b = new PlaceCheckoutCmd.Line(UUID.fromString("00000000-0000-0000-0000-0000000f0002"),
+                Checkouts.PRODUCT, "TEA", 1, noteB);
+        PlaceCheckoutCmd.Line c = new PlaceCheckoutCmd.Line(UUID.fromString("00000000-0000-0000-0000-0000000f0003"),
+                Checkouts.PRODUCT, "RICE-5KG", 99, null);
+        return Checkouts.valid().stores(List.of(store(STORE, a, b), store(OTHER_STORE, c))).build();
+    }
+
+    @Test
+    @DisplayName("a command without a note keeps the hash it had before notes existed (stored rows still match)")
+    void hashWithoutNoteIsUnchanged() {
+        assertThat(ContentHash.of(fixed(null, null)))
+                .isEqualTo("da592cde7917b27e6b94db1974880bf0152f90430ddf771b532e605764399712");
+    }
+
+    @Test
+    @DisplayName("a note is content: added, changed, removed or on another line gives another hash; the same one the same")
+    void noteInHash() {
+        assertThat(List.of(ContentHash.of(fixed(null, null)), ContentHash.of(fixed("no ice", null)),
+                ContentHash.of(fixed("no ice ", null)), ContentHash.of(fixed("No ice", null)),
+                ContentHash.of(fixed(null, "no ice")), ContentHash.of(fixed("no ice", "no ice")),
+                // text that looks like the next fields of the input
+                ContentHash.of(fixed("4:note", null)), ContentHash.of(fixed("4:line", null)))).doesNotHaveDuplicates();
+        assertThat(ContentHash.of(fixed("no ice", null))).isEqualTo(ContentHash.of(fixed("no ice", null)));
     }
 }

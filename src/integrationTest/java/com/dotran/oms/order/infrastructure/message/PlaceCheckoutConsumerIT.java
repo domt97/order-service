@@ -1,7 +1,12 @@
 package com.dotran.oms.order.infrastructure.message;
 
+import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.OrderId;
+import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.order.application.command.order.StoreOrderRef;
 import com.dotran.oms.order.application.dto.quote.OrderQuote;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
+import com.dotran.oms.order.application.repository.StoreOrderViewRepository;
 import com.dotran.oms.order.support.ContractSchemaFiles;
 import com.dotran.oms.order.support.PostgresIT;
 import com.dotran.oms.order.support.WalSlot;
@@ -12,7 +17,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.time.Instant;
 import java.util.List;
@@ -37,6 +47,9 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
 
     @Autowired
     private PlaceCheckoutConsumer consumer;
+
+    @Autowired
+    private StoreOrderViewRepository views;
 
     private WalSlot wal;
 
@@ -247,6 +260,82 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
             fb.get(30, TimeUnit.SECONDS);
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    private static String withNote(String message, String note) {
+        return message.replace("\"quantity\":1", "\"quantity\":1,\"note\":" + JSON.valueToTree(note));
+    }
+
+    private static QuoteResult openWithShirt() {
+        return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(new OrderQuote.SkuQuote(
+                "TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))),
+                "HN_Q1", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
+    }
+
+    @Test
+    @DisplayName("a note reaches the store's view as sent and no message; a copy changes nothing, another note is refused")
+    void note() throws Exception {
+        quotes = new StubQuotes(store -> openWithShirt());
+        String note = " no ice \uD83D\uDE00 ";
+        UUID cart = UUID.randomUUID();
+        consume(cart, withNote(message(cart, "TS-M"), note));
+        UUID order = jdbc.queryForObject("SELECT o.id FROM orders o JOIN checkouts c ON c.id = o.checkout_id "
+                + "WHERE c.cart_id = ?", UUID.class, cart);
+        List<JsonNode> reserves = outbox(wal.changes(), "ReserveStock");
+        assertThat(reserves).singleElement()
+                .satisfies(r -> assertThat(r.toString()).doesNotContain("no ice", "note"));
+
+        consume(cart, withNote(message(cart, "TS-M"), note));
+        assertThat(count("SELECT count(*) FROM orders")).isEqualTo(1);
+        assertThat(wal.changes().stream().filter(WalSlot.Change::isOutbox)).isEmpty();
+
+        // Another note, or none: another content of the same key.
+        consume(cart, withNote(message(cart, "TS-M"), "with ice"));
+        consume(cart, message(cart, "TS-M"));
+        assertThat(replies()).hasSize(2).allSatisfy(r -> {
+            assertThat(r.get("reasons").get(0).get("code").asText()).isEqualTo("CONTENT_MISMATCH");
+            assertThat(r.toString()).doesNotContain("ice");
+        });
+
+        jdbc.update("UPDATE orders SET status = 'PLACED', stock_state = 'CONFIRMED', order_seq = 1, "
+                + "order_number = 'HN_Q1-261116-001', confirmed_at = now(), accept_due_at = now() + INTERVAL '5 minutes' "
+                + "WHERE id = ?", order);
+        var view = inTx(() -> views.find(new StoreOrderRef(
+                MerchantId.of(UUID.fromString("00000000-0000-0000-0000-00000000a001")), StoreId.of(STORE),
+                OrderId.of(order)))).orElseThrow();
+        assertThat(view.lines()).singleElement().satisfies(l -> assertThat(l.note()).isEqualTo(note));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("a placement with the root logger at TRACE prints neither the note nor the delivery data")
+    void nothingPersonalLogged(CapturedOutput output) throws Exception {
+        quotes = new StubQuotes(store -> openWithShirt());
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        String[] pinned = {"org.springframework.jdbc.core", "org.postgresql"};
+        UUID cart = UUID.randomUUID();
+        try {
+            logging.setLogLevel(LoggingSystem.ROOT_LOGGER_NAME, LogLevel.TRACE);
+            consume(cart, withNote(message(cart, "TS-M"), "call my sister"));
+            assertThat(count("SELECT count(*) FROM order_lines WHERE note = 'call my sister'")).isEqualTo(1);
+            assertThat(output.getAll()).as("TRACE is on").contains("PLACEMENT_STARTED").contains(" TRACE ")
+                    .doesNotContain("sister", "Le Loi", "Nguyen", "0901234567");
+
+            // The control, one logger at a time: the same placement does print the bind values without its pin.
+            for (String logger : pinned) {
+                int before = output.getAll().length();
+                logging.setLogLevel(logger, LogLevel.TRACE);
+                UUID other = UUID.randomUUID();
+                consume(other, withNote(message(other, "TS-M"), "call my brother"));
+                logging.setLogLevel(logger, LogLevel.INFO);
+                assertThat(output.getAll().substring(before)).as(logger).contains("call my brother", "0901234567");
+            }
+        } finally {
+            for (String logger : pinned) {
+                logging.setLogLevel(logger, LogLevel.INFO);
+            }
+            logging.setLogLevel(LoggingSystem.ROOT_LOGGER_NAME, LogLevel.INFO);
         }
     }
 }

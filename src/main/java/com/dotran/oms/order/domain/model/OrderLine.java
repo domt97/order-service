@@ -10,10 +10,13 @@ import java.util.UUID;
 
 /**
  * One line of an order: a snapshot of the SKU, its names and its unit price at placement (BR-ORD-03). The id is the
- * {@code orderItemId} sent to inventory; the cart line id is kept to map reasons back (BR-CRT-04).
+ * {@code orderItemId} sent to inventory; the cart line id is kept to map reasons back (BR-CRT-04). {@code note} is the
+ * shopper's note on the item for the store's staff (BR-CRT-09), null without one: it may hold personal data, so it is
+ * never logged, never in {@code toString} and never in an event or command.
  */
 public record OrderLine(OrderItemId id, UUID cartLineId, ProductId productId, String sku, String productName,
-                        String skuName, int quantity, BigDecimal unitPrice, String currency, BigDecimal lineTotal) {
+                        String skuName, int quantity, BigDecimal unitPrice, String currency, BigDecimal lineTotal,
+                        String note) {
 
     public OrderLine {
         Objects.requireNonNull(id, "id");
@@ -35,9 +38,17 @@ public record OrderLine(OrderItemId id, UUID cartLineId, ProductId productId, St
     /** A new line: {@code lineTotal = unitPrice × quantity}, rounded HALF_UP to the currency's minor units (BR-ORD-04). */
     public static OrderLine snapshot(UUID cartLineId, ProductId productId, String sku, String productName,
                                      String skuName, int quantity, BigDecimal unitPrice, String currency,
-                                     int minorUnits) {
+                                     int minorUnits, String note) {
         BigDecimal total = unitPrice.multiply(BigDecimal.valueOf(quantity)).setScale(minorUnits, RoundingMode.HALF_UP);
         return new OrderLine(OrderItemId.newOrderItemId(), cartLineId, productId, sku, productName, skuName, quantity,
-                unitPrice, currency, total);
+                unitPrice, currency, total, note);
+    }
+
+    @Override
+    public String toString() {
+        return "OrderLine[id=" + id + ", cartLineId=" + cartLineId + ", productId=" + productId + ", sku=" + sku
+                + ", productName=" + productName + ", skuName=" + skuName + ", quantity=" + quantity + ", unitPrice="
+                + unitPrice + ", currency=" + currency + ", lineTotal=" + lineTotal + ", note="
+                + (note == null ? null : "[redacted]") + "]";
     }
 }

@@ -38,6 +38,9 @@ class PlacementContractTest {
     private static final DeliverySnapshot DELIVERY = new DeliverySnapshot("Nguyen Van A", "0901234567", "1 Le Loi",
             null, "Ben Nghe", "1", "Ho Chi Minh", null, "VN");
 
+    /** The shopper's note never leaves the service (BR-CRT-09). */
+    private static final String NOTE = "gift for Lan";
+
     private final OutboxPayloadSerializer serializer = new OutboxPayloadSerializer();
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -50,7 +53,7 @@ class PlacementContractTest {
                 StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(),
                 DELIVERY, IntStream.range(0, lines).mapToObj(i -> OrderLine.snapshot(UUID.randomUUID(),
                         ProductId.of(UUID.randomUUID()), "S".repeat(90) + i, "Tee", null, 99,
-                        new BigDecimal("25000"), "VND", 0)).toList(), NOW);
+                        new BigDecimal("25000"), "VND", 0, NOTE)).toList(), NOW);
     }
 
     private static Order numbered(Order o, String number) {
@@ -74,7 +77,7 @@ class PlacementContractTest {
         assertThat(payload.get("lines")).hasSize(100);
         assertThat(payload.get("lines").get(0).get("orderItemId").asText())
                 .isEqualTo(o.lines().get(0).id().getValue().toString());
-        assertThat(payload.toString()).doesNotContain("Nguyen", "0901234567", "Le Loi", "25000");
+        assertThat(payload.toString()).doesNotContain("Nguyen", "0901234567", "Le Loi", "25000", NOTE, "note");
     }
 
     @Test
@@ -94,7 +97,7 @@ class PlacementContractTest {
         assertThat(message.merchantId()).isNull();
         assertThat(payload.get("causationId").asText()).isEqualTo(cause.getValue().toString());
         assertThat(payload.get("orders")).hasSize(2);
-        assertThat(payload.toString()).doesNotContain("Nguyen", "0901234567", "25000");
+        assertThat(payload.toString()).doesNotContain("Nguyen", "0901234567", "25000", NOTE, "note");
         assertThatThrownBy(() -> new CheckoutReplyFactory().placed(checkout, List.of(order(checkout.id(), 1)), cause,
                 NOW)).isInstanceOf(IllegalStateException.class);
     }
@@ -113,6 +116,7 @@ class PlacementContractTest {
         for (OutboxMessage m : List.of(confirm, release)) {
             assertThat(m.merchantId()).isEqualTo(o.merchantId().getValue());
             assertThat(m.aggregateId()).isEqualTo(o.id().getValue());
+            assertThat(json(m).toString()).doesNotContain(NOTE, "note");
         }
         assertThatThrownBy(() -> factory.release(o, true, "R".repeat(51), NOW))
                 .isInstanceOf(IllegalArgumentException.class);

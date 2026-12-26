@@ -47,7 +47,7 @@ import static com.dotran.oms.order.infrastructure.persistence.JdbcValues.uuidArr
 /**
  * Orders, lines and history with plain JDBC. Reads by id filter by merchant (and store), reads by checkout by customer
  * (system rule 4); {@link #lockDueStockCommands} is a system-wide job read by design. Lines are read only with their
- * order. Delivery data is never put in an exception message here (BR-ORD-15).
+ * order. Delivery data and notes are never put in an exception message here (BR-ORD-15, BR-CRT-09).
  */
 @PersistenceAdapter
 @RequiredArgsConstructor
@@ -73,9 +73,9 @@ public class OrderPersistenceAdapter implements OrderRepository {
             """;
     private static final String INSERT_LINE = """
             INSERT INTO order_lines (id, order_id, cart_line_id, product_id, sku, product_name, sku_name, quantity,
-                                     unit_price, currency, line_total)
+                                     unit_price, currency, line_total, note)
             VALUES (:id, :orderId, :cartLineId, :productId, :sku, :productName, :skuName, :quantity, :unitPrice,
-                    :currency, :lineTotal)
+                    :currency, :lineTotal, :note)
             """;
     private static final String INSERT_HISTORY = """
             INSERT INTO order_transitions (order_id, from_status, to_status, actor, reason, at, actor_user_id)
@@ -109,7 +109,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
             """;
     private static final String LINES = """
             SELECT id, order_id, cart_line_id, product_id, sku, product_name, sku_name, quantity, unit_price, currency,
-                   line_total
+                   line_total, note
             FROM order_lines WHERE order_id = ANY (CAST(:ids AS uuid[]))
             ORDER BY order_id, sku
             """;
@@ -339,7 +339,8 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("quantity", l.quantity())
                 .addValue("unitPrice", l.unitPrice())
                 .addValue("currency", l.currency())
-                .addValue("lineTotal", l.lineTotal());
+                .addValue("lineTotal", l.lineTotal())
+                .addValue("note", l.note());
     }
 
     private static MapSqlParameterSource history(OrderId orderId, OrderStatus from, OrderStatus to, String actor,
@@ -372,7 +373,8 @@ public class OrderPersistenceAdapter implements OrderRepository {
                     rs.getInt("quantity"),
                     rs.getBigDecimal("unit_price"),
                     rs.getString("currency"),
-                    rs.getBigDecimal("line_total")));
+                    rs.getBigDecimal("line_total"),
+                    rs.getString("note")));
         });
         return rows.stream().map(r -> r.toOrder(lines.get(r.id()))).toList();
     }

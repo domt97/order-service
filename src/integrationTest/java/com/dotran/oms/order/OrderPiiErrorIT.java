@@ -4,6 +4,7 @@ import com.dotran.oms.order.application.repository.CheckoutRepository;
 import com.dotran.oms.order.application.repository.OrderRepository;
 import com.dotran.oms.order.domain.model.Checkout;
 import com.dotran.oms.order.domain.model.Order;
+import com.dotran.oms.order.domain.model.OrderLine;
 import com.dotran.oms.order.support.Orders;
 import com.dotran.oms.order.support.PostgresIT;
 import com.zaxxer.hikari.HikariDataSource;
@@ -254,5 +255,39 @@ class OrderPiiErrorIT extends PostgresIT {
         }
         assertThat(count("SELECT count(*) FROM orders WHERE status = 'PLACED' AND stock_state = 'CONFIRMED'"))
                 .isEqualTo(2);
+    }
+
+    private static final String NOTE = "call my sister 0909";
+
+    @Test
+    @DisplayName("BR-CRT-09: a failing line insert (23514) prints no note; positive control on a plain connection")
+    void noteOfAFailingLine() throws Exception {
+        Order placed = awaiting();
+        try (Connection conn = plainConnection(); PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO order_lines (id, order_id, cart_line_id, product_id, sku, product_name, quantity, unit_price, "
+                        + "currency, line_total, note) VALUES (?, ?, ?, ?, 'Z', 'p', 1, 1, 'VND', -1, ?)")) {
+            ps.setObject(1, UUID.randomUUID());
+            ps.setObject(2, placed.id().getValue());
+            ps.setObject(3, UUID.randomUUID());
+            ps.setObject(4, UUID.randomUUID());
+            ps.setString(5, NOTE);
+            Throwable control = catchThrowable(ps::executeUpdate);
+            assertThat(sqlStates(control)).contains("23514");
+            assertThat(render(control)).contains(NOTE);
+        }
+
+        Checkout c = checkout();
+        OrderLine ok = Orders.line("A", "1000", 1, NOTE);
+        OrderLine negative = new OrderLine(ok.id(), ok.cartLineId(), ok.productId(), ok.sku(), ok.productName(),
+                ok.skuName(), 1, ok.unitPrice(), ok.currency(), BigDecimal.valueOf(-1), NOTE);
+        Order order = Orders.pending(c.id(), customer, merchant, UUID.randomUUID(), c.createdAt(), negative,
+                Orders.line("B", "1000", 1, NOTE));
+        Throwable failure = catchThrowable(() -> inTx(() -> {
+            orders.insertAll(List.of(order));
+            return null;
+        }));
+        assertThat(failure).isNotNull();
+        assertThat(sqlStates(failure)).contains("23514");
+        assertThat(render(failure)).contains("ck_order_lines_line_total").doesNotContain(NOTE);
     }
 }

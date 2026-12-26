@@ -28,7 +28,8 @@ It also keeps a **local projection of stores-service's memberships** (`store_acc
 before every store-order call (*Security and store access*).
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
-`orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision). Port
+`orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
+`order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
@@ -40,14 +41,17 @@ Order of steps, every copy of a command answered the same way (BR-ORD-05):
    `maxLength` does), blank means `Character.isWhitespace`, and no text field may hold NUL or an unpaired surrogate.
    A bad SKU (NUL, surrogate, blank, > 100) is reported on its store, never with its text (JSONB refuses `\u0000`); a
    bad delivery field (caps in BR-ORD-15) is one checkout-level reason, no text; a `lineId` used twice in the command
-   is reported on the later line, or only on its store if that line's SKU is bad (BR-ORD-14);
+   is reported on the later line, or only on its store if that line's SKU is bad (BR-ORD-14); a line's `note`
+   (BR-CRT-09) is absent or 1–100 code points, not blank, else a reason on its line without its text. It is stored as
+   sent (no trim), is part of the content hash **only when there is one** (`ContentHash`: a command without notes hashes
+   as before notes existed), and goes to the store's REST answers only;
 3. `requestedAt` older than `app.checkout.stale-after` (10 min) → `STALE`;
 4. one `order-quote` per store **outside any transaction**, within `quote-budget` (20 s) → `QuoteReasonMapper`
    (not ACTIVE → `STORE_INACTIVE`; not open → `STORE_CLOSED`; SUSPENDED → `MERCHANT_SUSPENDED`; found=false or another
    product → `UNKNOWN_SKU`; SKU/product not ACTIVE → `PRODUCT_INACTIVE`; SKU currency ≠ store currency or none →
    `CURRENCY_MISMATCH`; 404/400 → `INVALID_REQUEST` (404 logged at ERROR); 5xx, other 4xx, timeout, unreadable →
    `STORE_UNAVAILABLE`). What placement cannot snapshot is refused here too: no `localDate` → `STORE_CLOSED`; a store
-   code not `[A-Z0-9]{1,20}` (D4, logged at ERROR), a null or negative price or a null product name (Q1) →
+   code not `[A-Z0-9_]{1,20}` (D4, logged at ERROR), a null or negative price or a null product name (Q1) →
    `STORE_UNAVAILABLE`; a currency with no usable minor units (D7) → `CURRENCY_MISMATCH`;
 5. any reason → `CheckoutTransactions.storeOutcome`: `INSERT … ON CONFLICT DO NOTHING` + the reply, one transaction
    (lock 2 s, statement 3 s, transaction 5 s); 0 rows → re-read and back to step 1.
@@ -92,7 +96,8 @@ Reasons are distinct and sorted (store, SKU, code).
   cursor; PLACED by deadline, decided latest first; a caller who may not act for the store gets 404; an OWNER naming a
   store id its merchant does not have gets an empty list), detail,
   `POST …/{orderId}/accept`, `POST …/{orderId}/reject {reason}` (`OUT_OF_STOCK`, `TOO_BUSY`, `STORE_CLOSING`, `OTHER`,
-  Q-B). The responses carry no customer or delivery data (Q-E): reads use `StoreOrderViewRepository`, which selects no
+  Q-B). Each line carries its `note` (null without one). Apart from that text the
+  responses carry no customer or delivery data (Q-E): reads use `StoreOrderViewRepository`, which selects no
   delivery column.
 - **Writes** lock the order row by merchant and store (`lockVisible`, FOR UPDATE, lock 2 s, statement 3 s,
   transaction 5 s), decide on it (`Order.acceptCheck` / `rejectCheck`), then make a guarded update that also carries
@@ -127,7 +132,7 @@ Reasons are distinct and sorted (store, SKU, code).
   explicitly.
 
 ### Security and store access (ADR 0008)
-- **Spring Security** through oms-core 1.3.0 (`infrastructure/security/SecurityConfig`, `oms.security` in
+- **Spring Security** through oms-core (`infrastructure/security/SecurityConfig`, `oms.security` in
   `application.yaml`): `/v1` and `/internal` **ENFORCE**, no anonymous, authenticated or role paths (there is no
   `/internal` endpoint yet: one added later starts closed). Every other path is denied, except the API docs with
   `public-docs` (localdev) and actuator health and metrics on the management port. `issuer-uri` and `jwk-set-uri` have no
@@ -233,7 +238,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V7`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V8`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -267,7 +272,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes; known flake: in a full run the planner sometimes
   picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
   before the EXPLAIN),
-  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name), `FlywayV5MigrationIT` (V5
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
@@ -286,7 +291,7 @@ Branch **from `develop`** and open PRs **into `develop`** (`feature/...`, `fix/.
 ## Build & run
 
 oms-core: locally `../oms-core` next to this repo is used as a composite build (`oms-workspace/scripts/sync-repos.sh`);
-CI and releases use the pinned `coreVersion` (`gradle.properties`, 1.3.0) from GitHub Packages (ADR 0005). Without
+CI and releases use the pinned `coreVersion` (`gradle.properties`, 1.5.0) from GitHub Packages (ADR 0005). Without
 `../oms-core` a local build needs `gpr.user`/`gpr.key` (classic token, `read:packages`) in `~/.gradle/gradle.properties`.
 Never merge an `-rc` pin (`core-pin` check). CI reads the package with `GITHUB_TOKEN`: the oms-core package must grant
 this repository read access (package settings → *Manage Actions access*).
@@ -315,9 +320,16 @@ Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SEC
   (`uk_orders_checkout_store`), so store order alone orders the counters.
 - **The stock-reply listeners are on** even while PlaceCheckout is off (`app.kafka.stock-replies.enabled`, also gates
   the five reply DLTs): `false` only for a local run without Kafka.
-- **Never log the delivery data** (BR-ORD-15). The decoder's mapper has `INCLUDE_SOURCE_IN_LOCATION` off and the DLT
+- **Never log the delivery data or a line's note** (BR-ORD-15, BR-CRT-09). The decoder's mapper has `INCLUDE_SOURCE_IN_LOCATION` off and the DLT
   line of a parse error carries exception classes and position only; keep both. `PlaceCheckoutMessage.Delivery` /
-  `Address` redact `toString`, as does `DeliverySnapshot`.
+  `Address` and their `PlaceCheckoutCmd` twins redact `toString`, as does `DeliverySnapshot`; the five records with a
+  `note` (`PlaceCheckoutMessage.Line`, `PlaceCheckoutCmd.Line`, `OrderLine`, `StoreOrderView.Line`,
+  `StoreOrderResponse.Line`) print `note=[redacted]`. The producer listener bean (`KafkaErrorHandlingConfig`) logs a
+  failed DLT send without the record. Neither goes into an event or a command to another service.
+- **Notes and store codes with `_` need every instance on V8 code** before PlaceCheckout is switched on. Older code ignores
+  a note without an error and hashes without it: the note is lost, or a copy of the command is answered
+  `CONTENT_MISMATCH`. It also refuses `_` when the last stock reply gives the order its number: the reply ends in the DLT
+  and the checkout in `RESERVE_TIMEOUT`. A rollback below V8 needs PlaceCheckout off and no PENDING checkout left.
 - **Every connection to the database sets `logServerErrorDetail=false`** (BR-ORD-15): pgjdbc otherwise puts the
   server's `Failing row contains (…)` and a failed batch entry's SQL with its values (name, phone, address) into the
   exception text. It is set on the Hikari pool, and Flyway uses that DataSource. A separate Flyway connection
@@ -344,14 +356,17 @@ Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SEC
   (`ManagementPortRequestMatcher`).
 - `excluded` id sets bind as `CAST(:excluded AS uuid[])` from a `{a,b}` literal (`JdbcValues.uuidArray`); an empty
   set binds `'{}'`.
-- **Never lower the loggers `sun.net.www.protocol.http.HttpURLConnection` and `org.springframework.web.client`** (pinned at
-  INFO in `application.yaml`): the first prints request headers at DEBUG, the service token with them. The startup stops
-  when the JDK `HttpClient`'s own logging is switched on, which no logger level can stop. `SecretLoggingDebugTest`.
+- **Never lower the pinned loggers** (`logging.level` in `application.yaml`, INFO whatever the root level is):
+  `sun.net.www.protocol.http.HttpURLConnection` and `org.springframework.web.client` (request headers, the service token
+  with them); `org.springframework.kafka`, `org.apache.kafka`, `org.springframework.messaging` (records and listener
+  arguments), `org.springframework.jdbc.core` and `org.postgresql` (bind values): delivery data and notes. The startup
+  stops when the JDK `HttpClient`'s own logging is switched on, which no logger level can stop. `SecretLoggingDebugTest`,
+  `PlaceCheckoutLoggingTest`, `PlaceCheckoutConsumerIT`; the list itself: `CoreProfileConfigTest`.
 - Spring 6.1 `RestClient` has no per-request timeout: `StoresOrderQuoteClient` builds a `SimpleClientHttpRequestFactory`
   per call (connect and read timeouts = min(configured, budget left)) on `builder.clone()`, which keeps the
   X-Request-Id interceptor. Do not switch to `JdkClientHttpRequestFactory`: its timeout ends when the headers arrive,
   so a body that stalls after them blocks the listener without a limit.
-- **`PlaceCheckout.DLT` holds the full record, delivery data included** (BR-ORD-15): restrict who can read it and give
+- **`PlaceCheckout.DLT` holds the full record, delivery data and notes included** (BR-ORD-15, BR-CRT-09): restrict who can read it and give
   it a retention like the command topic's (open question 17: no alerting or replay tooling on DLTs yet).
 - Numbers in `PlaceCheckoutMessage` are `BigDecimal`: a non-whole `cartVersion` goes to the DLT, a non-whole
   `quantity` is `INVALID_REQUEST` (Jackson would otherwise turn 3.7 into 3).

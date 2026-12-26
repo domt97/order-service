@@ -20,7 +20,8 @@ import java.util.regex.Pattern;
  * (store- or line-level where it can be placed). Lengths are counted in Unicode code points, as JSON Schema
  * {@code maxLength} does. A SKU that cannot be stored (NUL, an unpaired surrogate, blank, over 100 code points) is
  * reported on its store only, never with its text. A bad delivery field is one checkout-level reason without any text
- * (personal data, BR-ORD-15). A lineId appears once in the whole command (BR-ORD-14).
+ * (personal data, BR-ORD-15); a bad note (BR-CRT-09) is one reason on its line, without the note's text. A lineId
+ * appears once in the whole command (BR-ORD-14).
  */
 @Component
 @RequiredArgsConstructor
@@ -29,6 +30,7 @@ public class PlaceCheckoutValidator {
     static final int MAX_STORES = 10;
     static final int MAX_LINES = 100;
     static final int MAX_SKU_LENGTH = 100;
+    static final int MAX_NOTE_LENGTH = 100;
     static final int MIN_QUANTITY = 1;
     static final int MAX_QUANTITY = 99;
     static final int MAX_LINE1 = 255;
@@ -94,7 +96,10 @@ public class PlaceCheckoutValidator {
             boolean duplicateSku = !skus.add(line.sku());
             boolean badQuantity = line.quantity() == null || line.quantity() < MIN_QUANTITY
                     || line.quantity() > MAX_QUANTITY;
-            if (duplicateLineId || duplicateSku || badQuantity || line.lineId() == null || line.productId() == null) {
+            // Absent is fine; one that is there is never blank (cart-service sends a blank note as no note).
+            boolean badNote = line.note() != null && !text(line.note(), MAX_NOTE_LENGTH, true);
+            if (duplicateLineId || duplicateSku || badQuantity || badNote || line.lineId() == null
+                    || line.productId() == null) {
                 reasons.add(RejectionReason.line(RejectionCode.INVALID_REQUEST, storeId, line.sku()));
             }
         }

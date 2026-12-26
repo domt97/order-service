@@ -26,7 +26,7 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V7 applied into schema orders, with its history table")
+    @DisplayName("V1 to V8 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
@@ -34,8 +34,8 @@ class FlywayMigrationIT extends PostgresIT {
                 + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access')"))
                 .isEqualTo(8);
         assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
-                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7') AND success"))
-                .isEqualTo(7);
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8') AND success"))
+                .isEqualTo(8);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -130,6 +130,23 @@ class FlywayMigrationIT extends PostgresIT {
         assertThat(jdbc.update(withUser, order, "STORE", null)).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND actor_user_id IS NULL", order))
                 .isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("V8: a line without a note column in its insert gets NULL; 100 code points fit, 101 do not")
+    void orderLineNote() {
+        UUID order = UUID.randomUUID();
+        assertThat(orderRow(order, checkoutRow(), "PENDING", "RESERVE_SENT", null, null, null, null)).isEqualTo(1);
+        // The column list of the insert before V8 (an instance still running the old code).
+        assertThat(jdbc.update("INSERT INTO order_lines (id, order_id, cart_line_id, product_id, sku, product_name, "
+                + "sku_name, quantity, unit_price, currency, line_total) VALUES (?, ?, ?, ?, 'A', 'p', NULL, 1, 1, 'VND', 1)",
+                UUID.randomUUID(), order, UUID.randomUUID(), UUID.randomUUID())).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM order_lines WHERE order_id = ? AND note IS NULL", order)).isEqualTo(1);
+        String emoji = "\uD83D\uDE00";
+        assertThat(jdbc.update("UPDATE order_lines SET note = ? WHERE order_id = ?", emoji.repeat(100), order))
+                .isEqualTo(1);
+        assertThatThrownBy(() -> jdbc.update("UPDATE order_lines SET note = ? WHERE order_id = ?", emoji.repeat(101),
+                order)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     private UUID checkoutRow() {

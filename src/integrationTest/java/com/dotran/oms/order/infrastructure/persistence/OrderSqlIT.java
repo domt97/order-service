@@ -57,7 +57,7 @@ class OrderSqlIT extends PostgresIT {
         checkout = Orders.pendingCheckout(customer, now);
         checkouts.insertIfAbsent(checkout);
         a = Orders.pending(checkout.id(), customer, merchant, storeA, now,
-                Orders.line("TS-M", "10000", 2), Orders.line("TS-L", "12000", 1));
+                Orders.line("TS-M", "10000", 2, "no ice"), Orders.line("TS-L", "12000", 1));
         b = Orders.pending(checkout.id(), customer, merchant, storeB, now, Orders.line("MUG", "50000", 1));
         tx.executeWithoutResult(s -> orders.insertAll(List.of(a, b)));
     }

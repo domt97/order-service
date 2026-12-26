@@ -21,12 +21,18 @@ class OrderNumberTest {
     }
 
     @Test
-    @DisplayName("store code must be [A-Z0-9]{1,20} (BR-STO-01, D4)")
+    @DisplayName("store code must be [A-Z0-9_]{1,20} (BR-STO-01, D4)")
     void storeCode() {
         assertThat(OrderNumber.validStoreCode("A")).isTrue();
         assertThat(OrderNumber.validStoreCode("A".repeat(20))).isTrue();
         assertThat(OrderNumber.validStoreCode("A".repeat(21))).isFalse();
-        assertThat(OrderNumber.validStoreCode("q-1")).isFalse();
+        assertThat(OrderNumber.validStoreCode("HN_Q1")).isTrue();
+        assertThat(OrderNumber.of("HN_Q1", DAY, 7)).isEqualTo("HN_Q1-261121-007");
+        // the longest number fits orders.order_number VARCHAR(40)
+        assertThat(OrderNumber.of("_".repeat(20), DAY, Integer.MAX_VALUE)).hasSize(38);
+        for (String bad : new String[]{"q-1", "Q-1", "hn_q1", "HN Q1", "HN.Q1", "\u00C0", "HN\n"}) {
+            assertThat(OrderNumber.validStoreCode(bad)).as(bad).isFalse();
+        }
         assertThat(OrderNumber.validStoreCode("")).isFalse();
         assertThat(OrderNumber.validStoreCode(null)).isFalse();
         assertThatThrownBy(() -> OrderNumber.of("q-1", DAY, 1)).isInstanceOf(IllegalArgumentException.class);

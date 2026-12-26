@@ -14,7 +14,7 @@ class OrderLineTest {
 
     private static OrderLine line(String price, int qty, String currency, int minor) {
         return OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", "M", qty,
-                new BigDecimal(price), currency, minor);
+                new BigDecimal(price), currency, minor, null);
     }
 
     @Test
@@ -34,5 +34,15 @@ class OrderLineTest {
         assertThatThrownBy(() -> line("1", 100, "VND", 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> line("-1", 1, "VND", 0)).isInstanceOf(IllegalArgumentException.class);
         assertThat(line("0", 1, "VND", 0).lineTotal()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    @DisplayName("the note is kept as given and never printed (BR-CRT-09)")
+    void note() {
+        OrderLine noted = OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", "M", 1,
+                BigDecimal.ONE, "VND", 0, " call 0901234567 ");
+        assertThat(noted.note()).isEqualTo(" call 0901234567 ");
+        assertThat(noted.toString()).contains("sku=TS-M", "note=[redacted]").doesNotContain("0901234567");
+        assertThat(line("1", 1, "VND", 0).toString()).contains("note=null");
     }
 }

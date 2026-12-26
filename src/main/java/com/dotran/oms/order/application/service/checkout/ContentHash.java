@@ -14,7 +14,11 @@ import java.util.Objects;
  * SHA-256 of what a checkout is (BR-ORD-05: same key + other content is rejected): customer, delivery, stores with
  * their quote and lines. Not part of it: eventId, occurredAt, requestedAt (they differ between copies). Stores are
  * sorted by storeId and lines by (sku, lineId), every field is length-prefixed (no two contents give one input).
- * The input holds personal data (the address); only the hash is stored.
+ * The input holds personal data (the address, the notes); only the hash is stored.
+ * <p>
+ * A line's note (BR-CRT-09) is added, with its own marker, only when there is one: the hash of a command without notes
+ * is the one it had before notes existed, so it still matches the rows stored then. Unambiguous: after a quantity comes
+ * a note, a line, a store, a null marker or the end.
  */
 final class ContentHash {
 
@@ -70,6 +74,10 @@ final class ContentHash {
                             field(in, l.productId());
                             field(in, l.sku());
                             field(in, l.quantity());
+                            if (l.note() != null) {
+                                field(in, "note");
+                                field(in, l.note());
+                            }
                         }
                     }
                 }

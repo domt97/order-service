@@ -193,7 +193,7 @@ class PlaceCheckoutServiceTest {
     }
 
     @Test
-    @DisplayName("a store code outside [A-Z0-9]{1,20}, a null or negative price: stored REJECTED, place never called")
+    @DisplayName("a store code outside [A-Z0-9_]{1,20}, a null or negative price: stored REJECTED, place never called")
     void notSnapshottable() {
         when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
         when(transactions.storeOutcome(any(), any())).thenReturn(true);

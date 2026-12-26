@@ -10,7 +10,8 @@ import java.util.UUID;
 
 /**
  * An order as its store sees it: read by its own query, which selects no delivery column (decision Q-E, BR-ORD-15).
- * {@code decidedAt} is the decided lists' sort key.
+ * {@code decidedAt} is the decided lists' sort key. A line's {@code note} is what the shopper wrote for the store's
+ * staff (BR-CRT-09), null without one.
  */
 public record StoreOrderView(UUID id, String orderNumber, OrderStatus status, Instant placedAt, Instant confirmedAt,
                              Instant acceptDueAt, Instant acceptedAt, Instant promisedReadyAt, Instant decidedAt,
@@ -22,6 +23,14 @@ public record StoreOrderView(UUID id, String orderNumber, OrderStatus status, In
     }
 
     public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,
-                       BigDecimal lineTotal) {
+                       BigDecimal lineTotal, String note) {
+
+        /** The note may hold personal data (BR-CRT-09): never in a log line. */
+        @Override
+        public String toString() {
+            return "Line[sku=" + sku + ", productName=" + productName + ", skuName=" + skuName
+                    + ", quantity=" + quantity + ", unitPrice=" + unitPrice + ", lineTotal=" + lineTotal + ", note="
+                    + (note == null ? null : "[redacted]") + "]";
+        }
     }
 }

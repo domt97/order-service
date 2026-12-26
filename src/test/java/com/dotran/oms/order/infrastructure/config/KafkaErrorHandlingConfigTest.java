@@ -1,17 +1,28 @@
 package com.dotran.oms.order.infrastructure.config;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.logging.MdcPropagation;
 import com.dotran.oms.core.message.OutboxPayloadDecoder;
 import com.dotran.oms.order.infrastructure.message.InvalidPlaceCheckoutMessageException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
+import org.springframework.kafka.support.LoggingProducerListener;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.sql.SQLException;
 
@@ -64,5 +75,45 @@ class KafkaErrorHandlingConfigTest {
         assertThat(KafkaErrorHandlingConfig.isConnectionFailure(new DataAccessResourceFailureException("down"))).isTrue();
         assertThat(KafkaErrorHandlingConfig.isConnectionFailure(new DataAccessResourceFailureException("cancelled",
                 new SQLException("canceling statement", "57014")))).isFalse();
+    }
+
+    @Test
+    @DisplayName("a failed send to the DLT: the log line names the topic, never the record's contents")
+    void producerListenerWithoutContents() {
+        Logger logger = (Logger) LoggerFactory.getLogger(LoggingProducerListener.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            ProducerRecord<Object, Object> out = new ProducerRecord<>("PlaceCheckout.DLT", "cart",
+                    "{\"phone\":\"" + PHONE + "\"}");
+            new KafkaErrorHandlingConfig().kafkaProducerListener().onError(out, null, new RuntimeException("down"));
+            assertThat(logs.list).singleElement().satisfies(line -> assertThat(line.getFormattedMessage())
+                    .contains("PlaceCheckout.DLT").doesNotContain(PHONE));
+
+            // The control: Boot's default listener does print it.
+            new LoggingProducerListener<>().onError(out, null, new RuntimeException("down"));
+            assertThat(logs.list.get(1).getFormattedMessage()).contains(PHONE);
+        } finally {
+            logger.detachAppender(logs);
+        }
+    }
+
+    @Test
+    @DisplayName("the application's KafkaTemplate uses that listener, not Boot's default")
+    void producerListenerIsWired() {
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(KafkaAutoConfiguration.class))
+                .withUserConfiguration(KafkaErrorHandlingConfig.class)
+                .withBean(MdcPropagation.class, () -> new MdcPropagation(new MdcProperties()))
+                .withBean(com.dotran.oms.order.application.metrics.MemberProjectionMetrics.class,
+                        () -> mock(com.dotran.oms.order.application.metrics.MemberProjectionMetrics.class))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    // By its setting: Boot's default listener has the same bean name.
+                    Object listener = ReflectionTestUtils.getField(context.getBean(KafkaTemplate.class),
+                            "producerListener");
+                    assertThat(listener).isInstanceOf(LoggingProducerListener.class);
+                    assertThat(ReflectionTestUtils.getField(listener, "includeContents")).isEqualTo(false);
+                });
     }
 }

@@ -26,6 +26,16 @@ public record StoreOrderResponse(
         List<Line> lines) {
 
     public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,
-                       BigDecimal lineTotal) {
+                       BigDecimal lineTotal,
+                       @Schema(description = "The shopper's note on this item, up to 100 characters, or null")
+                       String note) {
+
+        /** The note may hold personal data (BR-CRT-09): Spring MVC prints a response at DEBUG. */
+        @Override
+        public String toString() {
+            return "Line[sku=" + sku + ", productName=" + productName + ", skuName=" + skuName
+                    + ", quantity=" + quantity + ", unitPrice=" + unitPrice + ", lineTotal=" + lineTotal + ", note="
+                    + (note == null ? null : "[redacted]") + "]";
+        }
     }
 }

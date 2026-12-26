@@ -10,20 +10,23 @@ import java.util.regex.Pattern;
  */
 public final class OrderNumber {
 
-    private static final Pattern STORE_CODE = Pattern.compile("[A-Z0-9]{1,20}");
+    private static final Pattern STORE_CODE = Pattern.compile("[A-Z0-9_]{1,20}");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyMMdd");
 
     private OrderNumber() {
     }
 
-    /** BR-STO-01; stores-service does not enforce it yet (D4), so placement checks it before using a code. */
+    /**
+     * BR-STO-01. stores-service enforces it on write; placement checks a code again before it becomes part of an order
+     * number (D4).
+     */
     public static boolean validStoreCode(String code) {
         return code != null && STORE_CODE.matcher(code).matches();
     }
 
     public static String of(String storeCode, LocalDate localDay, int seq) {
         if (!validStoreCode(storeCode)) {
-            throw new IllegalArgumentException("Store code not [A-Z0-9]{1,20}");
+            throw new IllegalArgumentException("Store code not [A-Z0-9_]{1,20}");
         }
         if (seq < 1) {
             throw new IllegalArgumentException("seq must be >= 1");

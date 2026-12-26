@@ -64,7 +64,7 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
             ORDER BY decided_at DESC, id DESC LIMIT :limit
             """;
     private static final String LINES = """
-            SELECT order_id, sku, product_name, sku_name, quantity, unit_price, line_total
+            SELECT order_id, sku, product_name, sku_name, quantity, unit_price, line_total, note
             FROM order_lines WHERE order_id = ANY (CAST(:ids AS uuid[]))
             ORDER BY order_id, sku
             """;
@@ -110,7 +110,7 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
         jdbc.query(LINES, new MapSqlParameterSource("ids", uuidArray(lines.keySet())), rs -> {
             lines.get(rs.getObject("order_id", UUID.class)).add(new StoreOrderView.Line(rs.getString("sku"),
                     rs.getString("product_name"), rs.getString("sku_name"), rs.getInt("quantity"),
-                    rs.getBigDecimal("unit_price"), rs.getBigDecimal("line_total")));
+                    rs.getBigDecimal("unit_price"), rs.getBigDecimal("line_total"), rs.getString("note")));
         });
         return rows.stream().map(r -> new StoreOrderView(r.id(), r.orderNumber(), r.status(), r.placedAt(),
                 r.confirmedAt(), r.acceptDueAt(), r.acceptedAt(), r.promisedReadyAt(), r.decidedAt(),
