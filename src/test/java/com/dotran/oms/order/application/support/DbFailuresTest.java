@@ -1,6 +1,7 @@
 package com.dotran.oms.order.application.support;
 
 import com.dotran.oms.order.application.metrics.SagaMetrics.FailureKind;
+import org.hibernate.TransactionException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
@@ -25,6 +26,22 @@ class DbFailuresTest {
         assertThat(DbFailures.isConnectionFailure(new DataAccessResourceFailureException("cancelled",
                 new SQLException("cancel", "57014")))).isFalse();
         assertThat(DbFailures.isConnectionFailure(new IllegalStateException("x"))).isFalse();
+    }
+
+    @Test
+    @DisplayName("connection failure: SQL state class 08, or Hibernate ending a transaction on a connection the pool closed")
+    void brokenConnection() {
+        assertThat(DbFailures.isConnectionFailure(new IllegalStateException(new SQLException("io", "08006")))).isTrue();
+        assertThat(DbFailures.isConnectionFailure(new RuntimeException(new TransactionException("commit",
+                new SQLException("Connection is closed"))))).isTrue();
+        // Only that pair: another failure without a state, or Hibernate with another cause, is not one.
+        assertThat(DbFailures.isConnectionFailure(new RuntimeException(new SQLException("Connection is closed")))).isFalse();
+        assertThat(DbFailures.isConnectionFailure(new TransactionException("commit", new SQLException("x", "23514"))))
+                .isFalse();
+        assertThat(DbFailures.isConnectionFailure(new TransactionException("commit"))).isFalse();
+        // A cancelled statement wins wherever it is in the chain.
+        assertThat(DbFailures.isConnectionFailure(new TransactionException("rollback",
+                new SQLException("io", "08006", new SQLException("cancel", "57014"))))).isFalse();
     }
 
     @Test

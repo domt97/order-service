@@ -34,7 +34,8 @@ import java.util.List;
 
 /**
  * Error handling for every Kafka listener (as inventory-service). Contract errors go to {@code <topic>.DLT} at once;
- * database connection failures are retried without limit (backoff up to 1 min); other failures 6 times, then the DLT.
+ * database connection failures, a connection that broke during a transaction included, are retried without limit (backoff
+ * up to 1 min); other failures 6 times, then the DLT.
  * <p>
  * Exception (departs from sa-messaging-events rule 5, topic {@code MerchantMemberChanged} only): a lock, statement or
  * transaction timeout ({@link DbFailures#kind} TRANSIENT) is also retried without limit, because a dead-lettered

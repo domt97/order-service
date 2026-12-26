@@ -48,6 +48,18 @@ class CheckoutSqlIT extends PostgresIT {
     }
 
     @Test
+    @DisplayName("a stored reason with a field this version does not know is read without it (rolling deploy)")
+    void reasonWithUnknownField() {
+        UUID customer = UUID.randomUUID();
+        UUID cart = UUID.randomUUID();
+        Checkout row = rejected(customer, cart, "a".repeat(64));
+        checkouts.insertIfAbsent(row);
+        jdbc.update("UPDATE checkouts SET reasons = jsonb_set(reasons, '{0,deliveryFee}', "
+                + "'{\"amount\": 30000, \"currency\": \"VND\"}') WHERE cart_id = ?", cart);
+        assertThat(checkouts.findByKey(CartId.of(cart), 3, CustomerId.of(customer))).contains(row);
+    }
+
+    @Test
     @DisplayName("a second insert under the same key writes nothing and returns false (other id, other content)")
     void conflict() {
         UUID customer = UUID.randomUUID();

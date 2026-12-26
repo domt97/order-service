@@ -2,6 +2,7 @@ package com.dotran.oms.order.infrastructure.persistence;
 
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -60,7 +61,9 @@ class JdbcValues {
         return value == null ? null : value.toInstant();
     }
 
+    /** Unknown fields are ignored: during a rolling deploy a newer instance may have written more. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     record StoredReason(String code, UUID storeId, String sku) {
     }
 }

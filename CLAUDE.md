@@ -95,7 +95,7 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   `StockCommandResendService` (batches of ≤ 50; re-send interval 150 s doubling to 10 min; ERROR + metric from attempt
   3; never gives up). Both services are **not** `@Transactional`; the run budget (5 s) is checked before each call. A
   row that fails is counted once, skipped for the run and deferred; a failed re-send batch is retried row by row (at
-  least one). A connection failure or a failure that names no row stops the run (`jobAborted`). Worst run 85 s / 90 s.
+  least one). A connection failure or a failure that names no row stops the run (`jobAborted`). Worst run 100 s / 105 s.
   A poisoned checkout stays PENDING until an operator fixes it (oldest-PENDING gauge, `jobFailure` alert).
 
 ### Store accept and reject (BR-ORD-06, BR-ORD-08, BR-ORD-16; decisions Q-A..Q-H)
@@ -299,7 +299,8 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   held `store_access` row does not make the guard wait; a committed REMOVED is refused). Two ports:
   `ManagementPortIT` (the whole application on random ports: actuator only on the management port, the chain runs
   there). Races:
-  `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times). PII: `OrderPiiErrorIT`. Run:
+  `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times), `BrokenConnectionIT` (the server frozen with
+  `PostgresIT.freeze` / `unfreeze` in a statement, at a commit and in both saga jobs). PII: `OrderPiiErrorIT`. Run:
   `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
 
 ## Git workflow
@@ -359,9 +360,13 @@ Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SEC
   `OrderPiiErrorIT` proves it with a positive control. Job logs print `DbFailures.describe` (class names and SQL states
   only), never an exception message.
 - **Poll sizing**: `max.poll.records=1` on PlaceCheckout, `5` on the replies and on MerchantMemberChanged; the worst case
-  per poll is written next to `app.kafka.place-checkout` (200 s), `app.kafka.stock-replies` (210 s) and
-  `app.kafka.merchant-members` (185 s) in `application.yaml`, all < 300 s. Re-check them when a timeout, the budget, the
+  per poll is written next to `app.kafka.place-checkout` (275 s), `app.kafka.stock-replies` (285 s) and
+  `app.kafka.merchant-members` (260 s) in `application.yaml`, all < 300 s. Re-check them when a timeout (`socketTimeout` included), the budget, the
   pool size or the pool wait changes.
+- **`socketTimeout` 15 s ends a transaction whose network is gone** (the pool, `application.yaml`); no other timeout can, because they ask the
+  server to cancel. The record or job run then fails as a connection failure (`DbFailures.isConnectionFailure`): retried without limit, never
+  dead-lettered. What happened first is only in Spring's line "Application exception overridden by rollback exception". The lost transaction may have been committed, so every listener stays idempotent; a REST call gets a 500, not `ORDER_BUSY`,
+  which promises that nothing was written. Flyway shares the pool: a migration statement that needs longer than 15 s must raise it.
 - **MerchantMemberChanged retries timeouts without limit** (`KafkaErrorHandlingConfig.backOffFor`; an exception to
   sa-messaging-events rule 5, this topic only). The listener has one thread, so while one record retries every member
   update of the instance waits: each failed attempt logs a WARN and counts `order.access.projection.failed`. Spring

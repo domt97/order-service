@@ -35,7 +35,10 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.clients.service-token.client-secret=not-used",
         "app.kafka.place-checkout.enabled=false",
         "app.kafka.stock-replies.enabled=false",
-        "app.kafka.merchant-members.enabled=false"
+        "app.kafka.merchant-members.enabled=false",
+        // This context stays open: a second run of its jobs would take rows of the tests that follow.
+        "app.stock.job-delay=PT1H",
+        "app.acceptance.job.delay=PT1H"
 })
 @DisplayName("Management port (real servers)")
 class ManagementPortIT {

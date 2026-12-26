@@ -61,7 +61,7 @@ class CheckoutTransactionsTest {
         assertThat(annotation.timeout()).isEqualTo(5);
         assertThat(CheckoutTransactions.class.getMethod("publish", OutboxMessage.class)
                 .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
-        // The PlaceCheckout poll sizing (200 s, application.yaml) counts on these two.
+        // The PlaceCheckout poll sizing (275 s, application.yaml) counts on these two.
         assertThat(CheckoutTransactions.class.getMethod("place",
                 com.dotran.oms.order.domain.valueobject.PlacementPlan.class, java.time.Instant.class)
                 .getAnnotation(Transactional.class).timeout()).isEqualTo(10);

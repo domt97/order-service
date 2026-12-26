@@ -213,6 +213,19 @@ class StockCommandResendServiceTest {
     }
 
     @Test
+    @DisplayName("defer on a connection that breaks during the statement: run stops, jobAborted once")
+    void deferBrokenConnection() {
+        List<OrderRef> batch = refs(3);
+        when(tx.resendDueBatch(any())).thenThrow(Failures.on(batch, Failures.persistent()));
+        when(tx.resendOne(batch.get(0))).thenThrow(Failures.on(List.of(batch.get(0)), Failures.persistent()));
+        when(tx.deferStockCommand(batch.get(0))).thenThrow(Failures.brokenConnection());
+        assertThat(service.run()).isEqualTo(RunResult.ABORTED);
+        verify(tx, times(1)).resendOne(any());
+        verify(metrics, times(1)).jobAborted(JOB);
+        verify(metrics, times(1)).jobFailure(anyString(), any());
+    }
+
+    @Test
     @DisplayName("defer throws 55P03: the run goes on, no attempt-3 log or metric for that row")
     void deferLockTimeout() {
         List<OrderRef> batch = refs(2);

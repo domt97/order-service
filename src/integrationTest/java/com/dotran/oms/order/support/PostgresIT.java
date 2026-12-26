@@ -142,6 +142,22 @@ public abstract class PostgresIT {
         return jdbc.queryForObject(sql, Integer.class, args);
     }
 
+    private static volatile boolean frozen;
+
+    /** Stops the database server: a connection stays open, but nothing answers. Always followed by {@link #unfreeze}. */
+    protected static void freeze() {
+        frozen = true;
+        POSTGRES.getDockerClient().pauseContainerCmd(POSTGRES.getContainerId()).exec();
+    }
+
+    /** Does nothing when the server is running, so that it never hides the failure of a test that did not freeze it. */
+    protected static void unfreeze() {
+        if (frozen) {
+            frozen = false;
+            POSTGRES.getDockerClient().unpauseContainerCmd(POSTGRES.getContainerId()).exec();
+        }
+    }
+
     /** A settable order-quote answer per store id. */
     public static final class StubQuotes implements OrderQuoteClient {
 
