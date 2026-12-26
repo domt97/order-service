@@ -9,6 +9,7 @@ import com.dotran.oms.order.application.dto.quote.OrderQuote;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
 import com.dotran.oms.order.application.repository.CheckoutRepository;
+import com.dotran.oms.order.application.support.Pause;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.PlaceResult;
 import com.dotran.oms.order.application.usecase.checkout.PlaceCheckoutUseCase;
 import com.dotran.oms.order.domain.enums.CheckoutStatus;
@@ -50,6 +51,8 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
 
     /** No call starts with less than this left of the budget. */
     static final Duration MIN_CALL_TIME = Duration.ofMillis(100);
+    /** Between two tries while stores-service is busy; as long must be left for the next try. */
+    static final Duration BUSY_WAIT = Duration.ofSeconds(1);
 
     private final CheckoutRepository checkoutRepository;
     private final CheckoutTransactions transactions;
@@ -61,6 +64,7 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
     private final CheckoutProperties properties;
     private final StockSagaProperties stockProperties;
     private final Clock clock;
+    private final Pause pause;
 
     @Override
     public PlaceCheckoutOutcome place(PlaceCheckoutCmd cmd) {
@@ -156,11 +160,7 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
         List<RejectionReason> reasons = new ArrayList<>();
         Map<UUID, OrderQuote> quotes = new HashMap<>();
         for (PlaceCheckoutCmd.Store store : cmd.stores()) {
-            Duration left = Duration.between(clock.instant(), deadline);
-            QuoteResult result = left.compareTo(MIN_CALL_TIME) < 0
-                    ? new QuoteResult.Unavailable("quote budget used up")
-                    : orderQuoteClient.quote(store.merchantId(), store.storeId(),
-                            store.lines().stream().map(PlaceCheckoutCmd.Line::sku).toList(), left);
+            QuoteResult result = quote(store, deadline);
             if (result instanceof QuoteResult.NotFound) {
                 // Stores are never deleted: the command carries a wrong merchant/store pair (integration.md: alert).
                 log.error("order-quote 404: merchantId={} storeId={} not found for this merchant; INVALID_REQUEST",
@@ -168,6 +168,9 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
             } else if (result instanceof QuoteResult.Unavailable unavailable) {
                 log.warn("order-quote unavailable: merchantId={} storeId={} ({}); STORE_UNAVAILABLE",
                         store.merchantId(), store.storeId(), unavailable.why());
+            } else if (result instanceof QuoteResult.Busy) {
+                log.warn("order-quote busy until the quote budget ended: merchantId={} storeId={}; STORE_UNAVAILABLE",
+                        store.merchantId(), store.storeId());
             }
             if (result instanceof QuoteResult.Ok ok) {
                 quotes.put(store.storeId(), ok.quote());
@@ -175,6 +178,32 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
             reasons.addAll(quoteReasonMapper.reasons(store, result));
         }
         return new Quoted(RejectionReason.normalise(reasons), quotes);
+    }
+
+    /**
+     * A busy stores-service is asked again every second while the budget lasts: a rejection is stored for good, and the
+     * place is free again within moments. Every other failure is final here (the client has tried twice).
+     */
+    private QuoteResult quote(PlaceCheckoutCmd.Store store, Instant deadline) {
+        List<String> skus = store.lines().stream().map(PlaceCheckoutCmd.Line::sku).toList();
+        QuoteResult result = left(deadline).compareTo(MIN_CALL_TIME) < 0
+                ? new QuoteResult.Unavailable("quote budget used up")
+                : orderQuoteClient.quote(store.merchantId(), store.storeId(), skus, left(deadline));
+        while (result instanceof QuoteResult.Busy && left(deadline).compareTo(BUSY_WAIT.multipliedBy(2)) >= 0) {
+            try {
+                pause.pause(BUSY_WAIT);
+            } catch (InterruptedException e) {
+                // Shutting down: no outcome is stored, the message comes again.
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while order-quote was busy");
+            }
+            result = orderQuoteClient.quote(store.merchantId(), store.storeId(), skus, left(deadline));
+        }
+        return result;
+    }
+
+    private Duration left(Instant deadline) {
+        return Duration.between(clock.instant(), deadline);
     }
 
     private record Quoted(List<RejectionReason> reasons, Map<UUID, OrderQuote> quotes) {

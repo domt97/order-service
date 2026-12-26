@@ -4,6 +4,7 @@ import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
 import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
 import com.dotran.oms.order.application.usecase.checkout.ExpireCheckoutUseCase;
+import com.dotran.oms.order.application.usecase.delivery.QuoteDeliveryUseCase;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
@@ -54,12 +55,15 @@ class EndpointAccessMatrixTest {
     enum Access {
         /** A user token in every mode, then the store guard. */
         AUTHENTICATED,
+        /** A user token: the token's own customer, no id in the path. */
+        CUSTOMER,
         /** A service token of a client named for the path (app.security.internal-access). */
         INTERNAL
     }
 
     private static final Map<String, Access> EXPECTED = new TreeMap<>(Map.of(
             "POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire", Access.INTERNAL,
+            "POST /v1/order/me/delivery-quotes", Access.CUSTOMER,
             "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders", Access.AUTHENTICATED,
             "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}", Access.AUTHENTICATED,
             "POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/accept", Access.AUTHENTICATED,
@@ -72,6 +76,7 @@ class EndpointAccessMatrixTest {
     @MockBean private AcceptOrderUseCase acceptOrder;
     @MockBean private RejectOrderUseCase rejectOrder;
     @MockBean private ExpireCheckoutUseCase expireCheckout;
+    @MockBean private QuoteDeliveryUseCase quoteDelivery;
 
     @Test
     @DisplayName("every handler of the application's controllers has exactly one decided access")

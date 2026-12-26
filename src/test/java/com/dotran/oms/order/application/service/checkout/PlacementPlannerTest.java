@@ -24,7 +24,7 @@ class PlacementPlannerTest {
     private static OrderQuote quote(boolean autoAccept, Integer preparationMinutes) {
         return new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(new OrderQuote.SkuQuote("TS-M", true,
                 Checkouts.PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new BigDecimal("25000"))), "HCM01",
-                "Asia/Ho_Chi_Minh", LocalDate.of(2026, 11, 16), 40, autoAccept, preparationMinutes);
+                "Asia/Ho_Chi_Minh", LocalDate.of(2026, 11, 16), 40, autoAccept, preparationMinutes, null, null);
     }
 
     @ParameterizedTest(name = "autoAccept={0}, preparation={1} → {2}")

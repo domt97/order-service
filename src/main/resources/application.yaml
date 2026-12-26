@@ -5,6 +5,18 @@ spring:
   application:
     name: order-service
 
+  mvc:
+    formcontent:
+      filter:
+        # Off: it reads a whole form body of a PUT, PATCH or DELETE into memory before the token is checked, on any path,
+        # and turns it into request parameters. This service takes only JSON.
+        enabled: false
+  jackson:
+    parser:
+      # A JSON parse error must not quote the body, which can hold a delivery address (BR-ORD-15). Its message can still
+      # hold a value: never log it.
+      include-source-in-location: false
+
   # Shared settings of every OMS service (springdoc, AWS client): oms-core's application-core.yaml.
   # A profile file wins over this file, so override those values with an environment variable or a later profile.
   profiles:
@@ -19,8 +31,9 @@ spring:
     password: ${DB_PASSWORD:postgres}
 
     hikari:
-      # 20: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 3 job threads each hold one
-      # connection at a time, plus the store's REST calls (one short transaction each) and headroom.
+      # 20: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 4 job threads each hold one
+      # connection at a time, plus the store's REST calls and the delivery quotes (one short transaction each, at most
+      # app.delivery-quotes.max-in-progress) and headroom. Raise it before the delivery quotes are switched on.
       maximum-pool-size: 20
       minimum-idle: 5
       idle-timeout: 30000
@@ -60,10 +73,10 @@ spring:
 
   task:
     scheduling:
-      # Three jobs (reserve timeout, stock command re-send, accept deadline): one thread each, so a slow run of one
-      # never delays the others.
+      # Four jobs (reserve timeout, stock command re-send, accept deadline, delivery quote purge): one thread each, so a
+      # slow run of one never delays the others.
       pool:
-        size: 3
+        size: 4
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -124,7 +137,28 @@ app:
     # requestedAt later than now + clock-skew -> INVALID_REQUEST.
     clock-skew: ${CHECKOUT_CLOCK_SKEW:PT30S}
     # Time for all order-quote calls of one command; a store not answered within it -> STORE_UNAVAILABLE.
+    # A busy stores-service (503 ORDER_QUOTE_BUSY) is asked again every second within it.
     quote-budget: ${CHECKOUT_QUOTE_BUDGET:PT20S}
+  delivery-quotes:
+    # POST /v1/order/me/delivery-quotes (BR-PRC-03). Off -> 503 CHECKOUT_NOT_OPEN. On needs a delivery partner: without
+    # the profile mock-delivery the service then does not start.
+    enabled: ${DELIVERY_QUOTES_ENABLED:false}
+    # All calls of one request together; a store not reached within it -> STORE_UNAVAILABLE.
+    budget: ${DELIVERY_QUOTES_BUDGET:PT5S}
+    # order-quote calls at once on this instance, so that placements find a free place at stores-service (2 per instance).
+    permits: ${DELIVERY_QUOTES_PERMITS:1}
+    # Requests at once on this instance; one more -> 503 DELIVERY_QUOTES_BUSY. Far below Tomcat's 200 threads: the
+    # stores' accept and reject must always find one (an order is rejected after 5 minutes without an answer).
+    max-in-progress: ${DELIVERY_QUOTES_MAX_IN_PROGRESS:10}
+    # How long a fee that was shown counts at placement.
+    valid-for: ${DELIVERY_QUOTES_VALID_FOR:PT24H}
+    # Deletes quotes older than valid-for + checkout.stale-after + 50 min (25 h).
+    purge:
+      # The first run soon after start: an instance restarted more often than the delay would otherwise never purge.
+      initial-delay: ${DELIVERY_QUOTES_PURGE_INITIAL_DELAY:PT1M}
+      delay: ${DELIVERY_QUOTES_PURGE_DELAY:PT1H}
+      batch-size: ${DELIVERY_QUOTES_PURGE_BATCH_SIZE:500}
+      run-budget: ${DELIVERY_QUOTES_PURGE_RUN_BUDGET:PT5S}
   stock:
     # D3: a PENDING checkout waits this long for every store's reserve reply (much shorter than the 15-min hold).
     reserve-timeout: ${STOCK_RESERVE_TIMEOUT:PT150S}
@@ -212,6 +246,22 @@ logging:
     "[org.springframework.messaging]": INFO
     "[org.springframework.jdbc.core]": INFO
     "[org.postgresql]": INFO
+    # A delivery quote request holds an address. Message converters and handler methods: DEBUG logs the read bodies.
+    "[org.springframework.web.servlet.mvc.method.annotation]": INFO
+    # Exception resolver: DEBUG logs the resolved exception's message (a parse error can quote input).
+    "[org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver]": INFO
+    # HTTP message converters: DEBUG/TRACE log the encoded and decoded values.
+    "[org.springframework.http]": INFO
+    "[org.springframework.web.HttpLogging]": INFO
+    # Handler method invocation: TRACE logs the argument values.
+    "[org.springframework.web.method.HandlerMethod]": INFO
+    # Request lines with their query string, at DEBUG and TRACE.
+    "[org.springframework.web.servlet.DispatcherServlet]": INFO
+    "[org.springframework.security.web]": INFO
+    # Tomcat: DEBUG logs the raw request, with the body and the Authorization header.
+    "[org.apache.tomcat]": INFO
+    "[org.apache.catalina]": INFO
+    "[org.apache.coyote]": INFO
     org:
       hibernate:
         SQL: OFF

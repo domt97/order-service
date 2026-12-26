@@ -26,16 +26,16 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V9 applied into schema orders, with its history table")
+    @DisplayName("V1 to V10 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
                 + "WHERE table_schema = 'orders' AND table_name IN ('flyway_schema_history', 'outbox_events', 'checkouts', "
-                + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access')"))
-                .isEqualTo(8);
-        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
-                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9') AND success"))
+                + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access', 'delivery_quotes')"))
                 .isEqualTo(9);
+        assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10') AND success"))
+                .isEqualTo(10);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -265,5 +265,22 @@ class FlywayMigrationIT extends PostgresIT {
             assertThat(jdbc.update(insert, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), status, hash,
                     causation)).isEqualTo(1);
         }
+    }
+
+    @Test
+    @DisplayName("V10: a fee is 0 or more, and one row per customer, store, fee and currency (25000 = 25000.0000)")
+    void deliveryQuotes() {
+        String insert = "INSERT INTO delivery_quotes (id, customer_id, merchant_id, store_id, fee, currency, quoted_at) "
+                + "VALUES (?, ?, ?, ?, CAST(? AS numeric), ?, now())";
+        UUID customer = UUID.randomUUID();
+        UUID merchant = UUID.randomUUID();
+        UUID store = UUID.randomUUID();
+        assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "-0.01", "USD"))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_delivery_quotes_fee");
+        assertThat(jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "0", "VND")).isEqualTo(1);
+        assertThat(jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "25000", "VND")).isEqualTo(1);
+        assertThat(jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "25000", "USD")).isEqualTo(1);
+        assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "25000.0000", "VND"))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("uk_delivery_quotes_shown_fee");
     }
 }
