@@ -3,11 +3,13 @@ package com.dotran.oms.order.infrastructure.rest.api;
 import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
 import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
+import com.dotran.oms.order.application.usecase.checkout.ExpireCheckoutUseCase;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
 import com.dotran.oms.order.infrastructure.rest.exception.OrderExceptionHandler;
+import com.dotran.oms.order.infrastructure.rest.mapper.CheckoutOutcomeRestMapper;
 import com.dotran.oms.order.infrastructure.rest.mapper.StoreOrderRestMapper;
 import com.dotran.oms.order.infrastructure.security.SecurityConfig;
 import org.junit.jupiter.api.DisplayName;
@@ -43,17 +45,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "oms.security.issuer-uri=http://idp.test/realms/oms",
         "oms.security.jwk-set-uri=http://idp.test/realms/oms/certs"
 }, includeFilters = @ComponentScan.Filter(type = FilterType.REGEX, pattern = "com\\.dotran\\.oms\\.order\\.infrastructure\\.rest\\..*Controller"))
-@Import({SecurityConfig.class, StoreOrderRestMapper.class, OrderExceptionHandler.class, GlobalExceptionHandler.class,
+@Import({SecurityConfig.class, StoreOrderRestMapper.class, CheckoutOutcomeRestMapper.class,
+         OrderExceptionHandler.class, GlobalExceptionHandler.class,
         MdcProperties.class, RequestLoggingProperties.class})
 @DisplayName("Endpoint access matrix")
 class EndpointAccessMatrixTest {
 
     enum Access {
         /** A user token in every mode, then the store guard. */
-        AUTHENTICATED
+        AUTHENTICATED,
+        /** A service token of a client named for the path (app.security.internal-access). */
+        INTERNAL
     }
 
     private static final Map<String, Access> EXPECTED = new TreeMap<>(Map.of(
+            "POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire", Access.INTERNAL,
             "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders", Access.AUTHENTICATED,
             "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}", Access.AUTHENTICATED,
             "POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/accept", Access.AUTHENTICATED,
@@ -65,6 +71,7 @@ class EndpointAccessMatrixTest {
     @MockBean private GetStoreOrderUseCase getOrder;
     @MockBean private AcceptOrderUseCase acceptOrder;
     @MockBean private RejectOrderUseCase rejectOrder;
+    @MockBean private ExpireCheckoutUseCase expireCheckout;
 
     @Test
     @DisplayName("every handler of the application's controllers has exactly one decided access")
@@ -84,7 +91,7 @@ class EndpointAccessMatrixTest {
     }
 
     @Test
-    @DisplayName("every AUTHENTICATED handler answers 401 without a token")
+    @DisplayName("every handler answers 401 without a token")
     void authenticatedNeedsToken() throws Exception {
         for (String key : EXPECTED.keySet()) {
             String[] parts = key.split(" ", 2);

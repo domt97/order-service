@@ -71,6 +71,23 @@ class CheckoutTransactionsTest {
     }
 
     @Test
+    @DisplayName("storeExpired: timeouts first, then the insert, its answer returned; nothing in the outbox; 5 s")
+    void storeExpired() throws Exception {
+        CheckoutTransactions tx = new CheckoutTransactions(checkoutRepository, orderRepository, counters, outboxEventRepository, timeouts,
+                new StockCommandFactory(), new CheckoutReplyFactory());
+        Checkout row = mock(Checkout.class);
+        when(checkoutRepository.insertIfAbsent(row)).thenReturn(true).thenReturn(false);
+        assertThat(tx.storeExpired(row)).isTrue();
+        InOrder order = inOrder(timeouts, checkoutRepository);
+        order.verify(timeouts).applyLocal(Duration.ofSeconds(2), Duration.ofSeconds(3));
+        order.verify(checkoutRepository).insertIfAbsent(row);
+        assertThat(tx.storeExpired(row)).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(outboxEventRepository);
+        assertThat(CheckoutTransactions.class.getMethod("storeExpired", Checkout.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
+    }
+
+    @Test
     @DisplayName("publish: timeouts, then the reply; no checkout write")
     void publish() {
         CheckoutTransactions tx = new CheckoutTransactions(checkoutRepository, orderRepository, counters, outboxEventRepository, timeouts,

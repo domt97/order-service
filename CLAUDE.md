@@ -13,7 +13,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
-cancel, delivery quotes, `by-key/expire`, cart-service, customer identity (open question 58)), checks every store
+cancel, delivery quotes, cart-service's checkout, customer identity (open question 58)), checks every store
 with stores-service's internal `order-quote`, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
 checkout, one order per store (lines, delivery snapshot), one `ReserveStock` per order and one daily slot per store, in
@@ -21,22 +21,24 @@ one transaction. Inventory's five replies (listeners **on by default**, `app.kaf
 saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
 staff accept or reject it over REST, and a job rejects it after the 5-minute window. Three jobs: reserve timeout, the
-re-send of open Confirm/Release, the accept deadline. Planned: cancel, the mock delivery partner, COD reconciliation,
-`by-key/expire`, delivery quotes (the delivery fee stays null until then, D2).
+re-send of open Confirm/Release, the accept deadline. cart-service ends its wait for an unanswered checkout with the
+internal `by-key/expire` (*Checkout expiry*). Planned: cancel, the mock delivery partner, COD reconciliation, delivery
+quotes (the delivery fee stays null until then, D2).
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
 `MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); `StoreAccessGuard` reads it
 before every store-order call (*Security and store access*).
 Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_events` (V1), `checkouts` (V2, widened in
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
 `orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
-`order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09). Port
+`order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09), `checkouts.content_hash` and `causation_id`
+nullable for EXPIRED only (V9, `ck_checkouts_content`). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
 1. the key's stored row for this customer (`checkouts`, unique `(cart_id, cart_version)`): same content hash → its
    outcome again (new eventId, same reasons and `checkoutId`); other hash → `CONTENT_MISMATCH` (reply only, no
-   `checkoutId`, no row written or changed);
+   `checkoutId`, no row written or changed). An `EXPIRED` row answers `EXPIRED` whatever the content: it never saw one;
 2. contract rules (`PlaceCheckoutValidator`) → `INVALID_REQUEST`. Lengths count Unicode code points (as JSON Schema
    `maxLength` does), blank means `Character.isWhitespace`, and no text field may hold NUL or an unpaired surrogate.
    A bad SKU (NUL, surrogate, blank, > 100) is reported on its store, never with its text (JSONB refuses `\u0000`); a
@@ -61,6 +63,19 @@ Order of steps, every copy of a command answered the same way (BR-ORD-05):
    step 5. A lost insert re-reads the key; a PLACED row answers its copies with `CheckoutPlaced` again, a PENDING one
    with nothing (`IN_PROGRESS`).
 Reasons are distinct and sorted (store, SKU, code).
+
+### Checkout expiry (`ExpireCheckoutService`, ADR 0007)
+`POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire` with `{cartId, cartVersion}`, only for client
+`cart-service`; it may be repeated any number of times. 200 `{status, checkoutId, orders[], reasons[]}`, both lists always there:
+- **no row for the key** → an `EXPIRED` row, reason `EXPIRED`. Only the key is known, so it has no content hash and no causation id.
+  Nothing goes into the outbox: the answer is the reply;
+- **a row of this customer** → its stored outcome, nothing written: `PLACED` with `orders` (as in `CheckoutPlaced`), `REJECTED`, `STALE`
+  or `EXPIRED` with `reasons` (as in `CheckoutRejected`), or `PENDING` with both empty, the only status that is not final;
+- **a row of another customer** → 404 "Checkout not found".
+
+Placement and expiry insert the same unique key, so one wins: expiry waits up to 2 s for an open placement (then 503 `ORDER_BUSY`,
+nothing written) and reads its row; a placement that comes second answers `CheckoutRejected{EXPIRED}` and creates no order.
+Nothing checks the checkout's age: called too early, it only ends that checkout.
 
 ### Stock saga (`StockSagaTransactions`, ADR 0006)
 - **One transaction per reply** (10 s): find the order by `(id, merchant_id, store_id)` (else the DLT, nothing written),
@@ -133,8 +148,9 @@ Reasons are distinct and sorted (store, SKU, code).
 
 ### Security and store access (ADR 0008)
 - **Spring Security** through oms-core (`infrastructure/security/SecurityConfig`, `oms.security` in
-  `application.yaml`): `/v1` and `/internal` **ENFORCE**, no anonymous, authenticated or role paths (there is no
-  `/internal` endpoint yet: one added later starts closed). Every other path is denied, except the API docs with
+  `application.yaml`): `/v1` and `/internal` **ENFORCE**, no anonymous, authenticated or role paths. An
+  `/internal` path is open only to the services named for it in `app.security.internal-access` (oms-core `InternalAccess`; today
+  `by-key/expire` for `cart-service`): a new endpoint or caller is added there first. Every other path is denied, except the API docs with
   `public-docs` (localdev) and actuator health and metrics on the management port. `issuer-uri` and `jwk-set-uri` have no
   default: the service does not start without them. `@CurrentUser UserId` on the four store-order handlers.
 - **Our own token** (`infrastructure/client/ServiceTokenClient`, `app.clients.service-token`): stores-service answers
@@ -185,7 +201,7 @@ Reasons are distinct and sorted (store, SKU, code).
 ### Metrics and alerts
 Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics` (port
 9068). Tags never carry an id. Security: `order.security.denied{reason}` (MISSING_TOKEN, INVALID_TOKEN, FORBIDDEN,
-KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
+KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token), `order.checkout.expired` (keys newly stored as EXPIRED: they had no stored outcome, so their PlaceCheckout is late, lost, failing or in the DLT: check the consumer lag and `PlaceCheckout.DLT`). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
 `order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
@@ -207,12 +223,12 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | Domain (no Spring) | `domain/model`, `valueobject`, `enums`, `event`, `exception` | Aggregates, value objects, statuses, domain exceptions |
 | Application | `application/usecase/<area>`, `service/<area>` | Inbound ports `XxxUseCase`; `@UseCase` services, `@Transactional` here |
 | | `application/command`, `dto`, `mapper`, `repository`, `client` | `XxxCmd` in, `XxxDto` out, MapStruct mappers, outbound ports |
-| | `application/metrics`, `application/support` | `SagaMetrics`, `MemberProjectionMetrics` and `StoreAccessMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text) |
+| | `application/metrics`, `application/support` | `SagaMetrics`, `CheckoutMetrics`, `MemberProjectionMetrics` and `StoreAccessMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text) |
 | | `application/service/access` | `StoreAccessService` (the projection), `StoreAccessGuard` (the access check) |
 | Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Controllers (`internal` = `@Hidden`, `/internal/v1/order/...`), `OrderExceptionHandler` (extends oms-core `GlobalExceptionHandler`) |
 | | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout`, `StoreAccess` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
-| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics` |
+| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerCheckoutMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics` |
 | | `infrastructure/security` | `SecurityConfig`, `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/client`, `config` | `StoresOrderQuoteClient`, `ServiceTokenClient`; Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
@@ -238,7 +254,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V8`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V9`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -256,7 +272,9 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   `StoreOrderSecuritySliceTest` (401 without a token or with a service token, the guard's 404 body, unknown paths,
   actuator only on the management port, a spoofed `Host`), `EndpointAccessMatrixTest` (every handler has a decided
   access; it does not prove the guard runs: the service tests and `StoreOrderTenancyIT` do),
-  `SecurityConfigPropertiesTest` (the committed `oms.security`: ENFORCE, no open path; the integration job is not a
+  `CheckoutExpiryInternalControllerTest` (`by-key/expire` with the committed client list: 401, 403, every 400 without an echo, the
+  JSON, 503),
+  `SecurityConfigPropertiesTest` (the committed `oms.security`: ENFORCE, no open path, and `internal-access`; the integration job is not a
   required check), `ManagementPortRequestMatcherTest`, `StoreAccessGuardTest`. The job services are tested with a moving clock
   (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`: grace, budget, each
   failure path, the kill switch).
@@ -272,9 +290,10 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes; known flake: in a full run the planner sometimes
   picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
   before the EXPLAIN),
-  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column), `FlywayV5MigrationIT` (V5
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9 CHECK), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
-  `PlacementTransactionIT`. Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
+  `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
+  one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
   REMOVED, OWNER of another merchant: 404, nothing written; a positive control), `StoreAccessGuardConcurrencyIT` (a
   held `store_access` row does not make the guard wait; a committed REMOVED is refused). Two ports:
@@ -330,6 +349,9 @@ Keycloak (port 8180, realm `oms`); elsewhere `OMS_SECURITY_ISSUER_URI`, `OMS_SEC
   a note without an error and hashes without it: the note is lost, or a copy of the command is answered
   `CONTENT_MISMATCH`. It also refuses `_` when the last stock reply gives the order its number: the reply ends in the DLT
   and the checkout in `RESERVE_TIMEOUT`. A rollback below V8 needs PlaceCheckout off and no PENDING checkout left.
+- **`by-key/expire` is called only when every instance is on V9 code**: older code cannot read an EXPIRED row (no content hash), so its
+  PlaceCheckout for that key fails and ends in the DLT. cart-service's expiry job is switched on after that; a rollback below V9 needs the
+  job off first, and no PlaceCheckout still to come for an expired key.
 - **Every connection to the database sets `logServerErrorDetail=false`** (BR-ORD-15): pgjdbc otherwise puts the
   server's `Failing row contains (…)` and a failed batch entry's SQL with its values (name, phone, address) into the
   exception text. It is set on the Hikari pool, and Flyway uses that DataSource. A separate Flyway connection

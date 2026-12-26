@@ -71,7 +71,7 @@ spring:
 oms:
   # Access tokens (ADR 0008, oms-core OmsSecurity, SecurityConfig). /v1 and /internal ENFORCE: no path is open without
   # a token (no anonymous, authenticated or role paths), and StoreAccessGuard decides the store of every store-order
-  # call. order-service has no /internal endpoint yet; one added later starts closed.
+  # call. An /internal path is open only to the clients named for it in app.security.internal-access.
   security:
     # No defaults: a missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
     issuer-uri: ${OMS_SECURITY_ISSUER_URI}
@@ -80,9 +80,15 @@ oms:
     internal-mode: ENFORCE
 
 app:
+  security:
+    # Who may call which /internal path (the token's azp); * is one path segment. A path without an entry is refused, so
+    # a new endpoint or caller must be added here first. An override replaces the whole list: repeat every entry.
+    internal-access:
+      - path: POST /internal/v1/order/customers/*/checkouts/by-key/expire
+        clients: [cart-service]
   kafka:
     place-checkout:
-      # Off until the go-live gates ship (D1: cancel, delivery quotes, by-key/expire, cart-service, customer identity
+      # Off until the go-live gates ship (D1: cancel, delivery quotes, cart-service's checkout, customer identity
       # (open question 58); acceptance and store-staff identity are built): an accepted order holds its stock sold and
       # nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.

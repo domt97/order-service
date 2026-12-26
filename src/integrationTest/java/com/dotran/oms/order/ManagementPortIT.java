@@ -71,6 +71,7 @@ class ManagementPortIT {
         assertThat(status(managementPort, "/actuator/metrics", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics/order.access.denied", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics/order.service.token.failures", null)).isEqualTo(200);
+        assertThat(status(managementPort, "/actuator/metrics/order.checkout.expired", null)).isEqualTo(200);
         assertThat(status(managementPort, "/nope", null)).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/health", "Bearer garbage")).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/env", null)).isEqualTo(401);
