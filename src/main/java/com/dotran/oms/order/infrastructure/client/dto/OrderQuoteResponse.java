@@ -17,7 +17,14 @@ public record OrderQuoteResponse(Store store, String merchantStatus, LocalDate l
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Store(UUID id, String status, String currency, String code, String timeZone,
-                        Integer maxOrdersPerDay, Boolean autoAcceptOrder, Integer preparationTimeMinutes) {
+                        Integer maxOrdersPerDay, Boolean autoAcceptOrder, Integer preparationTimeMinutes,
+                        String name, Address address) {
+    }
+
+    /** The store's own address; its phone is not read. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Address(String addressLine1, String addressLine2, String ward, String district, String province,
+                          String city, String country, String postalCode) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

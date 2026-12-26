@@ -54,7 +54,8 @@ import java.util.function.Function;
         "spring.jpa.show-sql=false",
         "spring.jpa.properties.hibernate.show_sql=false",
         // The jobs' services are called by the tests (no scheduler in this slice): no startup grace.
-        "app.stock.startup-grace=PT0S"
+        "app.stock.startup-grace=PT0S",
+        "app.delivery-quotes.enabled=true"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -105,7 +106,7 @@ public abstract class PostgresIT {
     @BeforeEach
     void reset() {
         jdbc.execute("TRUNCATE TABLE order_transitions, order_lines, orders, store_day_counters, checkouts, outbox_events, "
-                + "store_access");
+                + "store_access, delivery_quotes");
         quotes = new StubQuotes((store) -> StubQuotes.open());
     }
 
@@ -169,7 +170,7 @@ public abstract class PostgresIT {
 
         public static QuoteResult open() {
             return new QuoteResult.Ok(new com.dotran.oms.order.application.dto.quote.OrderQuote("ACTIVE", "VND", true,
-                    List.of(), List.of(), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
+                    List.of(), List.of(), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null));
         }
 
         @Override
@@ -180,7 +181,8 @@ public abstract class PostgresIT {
 
     @TestConfiguration
     @ComponentScan(basePackages = "com.dotran.oms.order.infrastructure.persistence")
-    @EnableConfigurationProperties({CheckoutProperties.class, StockSagaProperties.class, AcceptanceProperties.class})
+    @EnableConfigurationProperties({CheckoutProperties.class, StockSagaProperties.class, AcceptanceProperties.class,
+            com.dotran.oms.order.application.config.DeliveryQuoteProperties.class})
     @Import({CheckoutTransactions.class, PlaceCheckoutService.class, PlaceCheckoutValidator.class,
             QuoteReasonMapper.class, PlacementPlanner.class, CheckoutReplyFactory.class, StockCommandFactory.class,
             PlaceCheckoutConsumer.class, MessagingConfig.class, MdcProperties.class, MdcPropagation.class,
@@ -201,7 +203,11 @@ public abstract class PostgresIT {
             com.dotran.oms.order.infrastructure.message.MerchantMemberChangedConsumer.class,
             com.dotran.oms.order.infrastructure.metrics.MicrometerMemberProjectionMetrics.class,
             com.dotran.oms.order.application.service.access.StoreAccessGuard.class,
-            com.dotran.oms.order.infrastructure.metrics.MicrometerStoreAccessMetrics.class})
+            com.dotran.oms.order.infrastructure.metrics.MicrometerStoreAccessMetrics.class,
+            com.dotran.oms.order.application.service.delivery.QuoteDeliveryService.class,
+            com.dotran.oms.order.application.service.delivery.PurgeDeliveryQuotesService.class,
+            com.dotran.oms.order.application.service.delivery.DeliveryQuoteTransactions.class,
+            com.dotran.oms.order.infrastructure.metrics.MicrometerDeliveryQuoteMetrics.class})
     static class Config {
 
         @Bean
@@ -212,6 +218,20 @@ public abstract class PostgresIT {
         @Bean
         Clock clock() {
             return Clock.systemUTC();
+        }
+
+        @Bean
+        com.dotran.oms.order.application.support.Pause pause() {
+            return duration -> Thread.sleep(duration.toMillis());
+        }
+
+        /** Delivers everywhere for 25,000 of the store's currency. */
+        @Bean
+        com.dotran.oms.order.application.client.DeliveryPartnerClient deliveryPartner() {
+            return (pickUp, dropOff, currency, timeLeft) ->
+                    new com.dotran.oms.order.application.client.DeliveryPartnerClient.Fee(
+                            new com.dotran.oms.order.domain.valueobject.DeliveryFee(
+                                    new java.math.BigDecimal("25000"), currency));
         }
 
         @Bean

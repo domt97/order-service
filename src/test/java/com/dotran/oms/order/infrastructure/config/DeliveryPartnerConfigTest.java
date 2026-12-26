@@ -1,0 +1,68 @@
+package com.dotran.oms.order.infrastructure.config;
+
+import com.dotran.oms.order.application.client.DeliveryPartnerClient;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** With the committed application.yaml and application-mock-delivery.yaml. */
+@DisplayName("Delivery partner: the mock only with its profile, no start with a setting on that needs a partner")
+class DeliveryPartnerConfigTest {
+
+    private static final String MOCK = "spring.profiles.active=mock-delivery";
+
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withInitializer(new ConfigDataApplicationContextInitializer())
+            .withUserConfiguration(DeliveryPartnerConfig.class);
+
+    private static DeliveryPartnerClient.Answer ask(DeliveryPartnerClient partner, String currency) {
+        return partner.quote(null, null, currency, Duration.ofSeconds(1));
+    }
+
+    @Test
+    @DisplayName("as committed: it starts, and there is no fee")
+    void noPartner() {
+        runner.run(context -> assertThat(ask(context.getBean(DeliveryPartnerClient.class), "VND"))
+                .isInstanceOf(DeliveryPartnerClient.Unavailable.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"app.delivery-quotes.enabled", "app.kafka.place-checkout.enabled"})
+    @DisplayName("on without a partner: no start, and the message names the setting; with the profile it starts")
+    void guarded(String setting) {
+        runner.withPropertyValues(setting + "=true").run(context -> assertThat(context).hasFailed()
+                .getFailure().rootCause().hasMessageContaining(setting).hasMessageContaining("mock-delivery"));
+        runner.withPropertyValues(setting + "=true", MOCK).run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    @DisplayName("the mock: 25,000 VND flat; another currency has no fee until one is set")
+    void mock() {
+        runner.withPropertyValues(MOCK).run(context -> {
+            DeliveryPartnerClient partner = context.getBean(DeliveryPartnerClient.class);
+            assertThat(ask(partner, "VND")).isEqualTo(
+                    new DeliveryPartnerClient.Fee(new DeliveryFee(new BigDecimal("25000"), "VND")));
+            assertThat(ask(partner, "USD")).isInstanceOf(DeliveryPartnerClient.Unavailable.class);
+        });
+        runner.withPropertyValues(MOCK, "app.delivery-partner.mock.fees.USD=1.50").run(context ->
+                assertThat(ask(context.getBean(DeliveryPartnerClient.class), "USD")).isEqualTo(
+                        new DeliveryPartnerClient.Fee(new DeliveryFee(new BigDecimal("1.5"), "USD"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"VND=-1", "VND=25000.5", "USD=1.005", "XAU=1", "dong=1"})
+    @DisplayName("a fee that is negative or finer than the currency, or no currency: no start")
+    void badFees(String fee) {
+        runner.withPropertyValues(MOCK, "app.delivery-partner.mock.fees." + fee)
+                .run(context -> assertThat(context).hasFailed());
+    }
+}

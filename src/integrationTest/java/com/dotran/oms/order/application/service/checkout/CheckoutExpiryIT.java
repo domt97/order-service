@@ -160,7 +160,7 @@ class CheckoutExpiryIT extends PostgresIT {
         return new StubQuotes(store -> new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", open,
                 open ? List.of() : List.of("OUTSIDE_HOURS"), List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT,
                 "ACTIVE", "ACTIVE", "VND", "Tee", "M", new BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh",
-                LocalDate.of(2026, 11, 21), null, false, null)));
+                LocalDate.of(2026, 11, 21), null, false, null, null, null)));
     }
 
     @Test

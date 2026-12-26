@@ -3,8 +3,10 @@ package com.dotran.oms.order.infrastructure.client;
 import com.dotran.oms.order.application.client.OrderQuoteClient;
 import com.dotran.oms.order.application.dto.quote.OrderQuote;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
+import com.dotran.oms.order.application.dto.quote.StoreAddress;
 import com.dotran.oms.order.infrastructure.client.dto.OrderQuoteRequest;
 import com.dotran.oms.order.infrastructure.client.dto.OrderQuoteResponse;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -12,6 +14,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClient.RequestHeadersSpec.ConvertibleClientHttpResponse;
 import org.springframework.web.client.RestClientException;
 
 import java.net.ConnectException;
@@ -40,6 +43,8 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
 
     static final String PATH = "/internal/v1/store/merchants/{merchantId}/stores/{storeId}/order-quote";
     static final Duration MIN_CALL_TIME = Duration.ofMillis(100);
+    /** stores-service's code for "no free place for another quote" (integration.md). */
+    static final String BUSY = "ORDER_QUOTE_BUSY";
 
     private final RestClient.Builder builder;
     private final StoresClientProperties properties;
@@ -93,6 +98,9 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
                             log.error("order-quote answered 400 for storeId={}: our request is wrong", storeId);
                             return new Attempt(new QuoteResult.BadRequest(), false);
                         }
+                        if (status.value() == 503 && isBusy(response)) {
+                            return new Attempt(new QuoteResult.Busy(), true);
+                        }
                         if (status.is5xxServerError()) {
                             return new Attempt(new QuoteResult.Unavailable("HTTP " + status.value()), true);
                         }
@@ -132,7 +140,23 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
                 body.reasons(), skus, body.store().code(), body.store().timeZone(), body.localDate(),
                 body.store().maxOrdersPerDay(),
                 // A missing flag means staff accept by hand: never accept an order without the store saying so.
-                Boolean.TRUE.equals(body.store().autoAcceptOrder()), body.store().preparationTimeMinutes()));
+                Boolean.TRUE.equals(body.store().autoAcceptOrder()), body.store().preparationTimeMinutes(),
+                body.store().name(), address(body.store().address())));
+    }
+
+    private static StoreAddress address(OrderQuoteResponse.Address a) {
+        return a == null ? null : new StoreAddress(a.addressLine1(), a.addressLine2(), a.ward(), a.district(),
+                a.province(), a.city(), a.country(), a.postalCode());
+    }
+
+    /** Tells "no free place" from the other 503s by the code in the body; a body that cannot be read is another 503. */
+    private static boolean isBusy(ConvertibleClientHttpResponse response) {
+        try {
+            Refusal refusal = response.bodyTo(Refusal.class);
+            return refusal != null && BUSY.equals(refusal.code());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Refused, no route, or the connect timeout (a SocketTimeoutException whose message names the connect). */
@@ -168,5 +192,10 @@ public class StoresOrderQuoteClient implements OrderQuoteClient {
     }
 
     private record Attempt(QuoteResult result, boolean retry) {
+    }
+
+    /** The part of an ErrorResponse that is read. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Refusal(String code) {
     }
 }

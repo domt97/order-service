@@ -68,12 +68,12 @@ class CoreProfileConfigTest {
     }
 
     @Test
-    @DisplayName("pool 20, scheduler pool 3 (one per job), actuator exposes health and metrics only, on port 9068")
+    @DisplayName("pool 20, scheduler pool 4 (one per job), actuator exposes health and metrics only, on port 9068")
     void poolsAndActuator() {
         runner.run(context -> {
             Environment env = context.getEnvironment();
             assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("20");
-            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("3");
+            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("4");
             assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
             assertThat(env.getProperty("management.server.port")).isEqualTo("9068");
         });
@@ -108,13 +108,29 @@ class CoreProfileConfigTest {
     }
 
     @Test
+    @DisplayName("a request body stays out of messages and parameters: no JSON source in a parse error, no form content filter")
+    void requestBodies() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("spring.jackson.parser.include-source-in-location")).isEqualTo("false");
+            assertThat(env.getProperty("spring.mvc.formcontent.filter.enabled")).isEqualTo("false");
+        });
+    }
+
+    @Test
     @DisplayName("the loggers that would print the service token, a delivery address or a note stay at INFO, whatever the root level")
     void secretLoggersPinned() {
         runner.withPropertyValues("logging.level.root=DEBUG").run(context -> {
             Environment env = context.getEnvironment();
             for (String logger : new String[]{"sun.net.www.protocol.http.HttpURLConnection",
                     "org.springframework.web.client", "org.springframework.kafka", "org.apache.kafka",
-                    "org.springframework.messaging", "org.springframework.jdbc.core", "org.postgresql"}) {
+                    "org.springframework.messaging", "org.springframework.jdbc.core", "org.postgresql",
+                    "org.springframework.web.servlet.mvc.method.annotation",
+                    "org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver",
+                    "org.springframework.http", "org.springframework.web.HttpLogging",
+                    "org.springframework.web.method.HandlerMethod", "org.springframework.web.servlet.DispatcherServlet",
+                    "org.springframework.security.web", "org.apache.tomcat", "org.apache.catalina",
+                    "org.apache.coyote"}) {
                 assertThat(env.getProperty("logging.level[" + logger + "]")).as(logger).isEqualTo("INFO");
             }
         });

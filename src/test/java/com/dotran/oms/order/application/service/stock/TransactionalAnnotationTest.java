@@ -89,4 +89,21 @@ class TransactionalAnnotationTest {
         assertThat(gauge.timeout()).isEqualTo(5);
         assertThat(gauge.readOnly()).isTrue();
     }
+
+    @Test
+    @DisplayName("delivery quotes: no transaction around the calls to stores-service and the partner; 5 s per write and purge batch")
+    void deliveryQuoteBoundaries() throws Exception {
+        for (Class<?> service : new Class<?>[]{
+                com.dotran.oms.order.application.service.delivery.QuoteDeliveryService.class,
+                com.dotran.oms.order.application.service.delivery.PurgeDeliveryQuotesService.class}) {
+            assertThat(service.getAnnotation(Transactional.class)).as(service.getSimpleName()).isNull();
+            assertThat(Arrays.stream(service.getDeclaredMethods()).map(m -> m.getAnnotation(Transactional.class)))
+                    .as(service.getSimpleName()).allMatch(a -> a == null);
+        }
+        Class<?> t = com.dotran.oms.order.application.service.delivery.DeliveryQuoteTransactions.class;
+        for (String name : new String[]{"store", "purge"}) {
+            Method method = Arrays.stream(t.getMethods()).filter(m -> m.getName().equals(name)).findFirst().orElseThrow();
+            assertThat(method.getAnnotation(Transactional.class).timeout()).as(name).isEqualTo(5);
+        }
+    }
 }

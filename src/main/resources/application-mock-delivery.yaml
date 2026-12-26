@@ -1,0 +1,8 @@
+# The mock delivery partner (BR-FUL-01), for local runs and tests: --spring.profiles.active=localdev,mock-delivery.
+# Never in an environment with real orders.
+app:
+  delivery-partner:
+    mock:
+      # A flat fee per order and store currency. A store in a currency without a fee gets DELIVERY_UNAVAILABLE.
+      fees:
+        VND: 25000

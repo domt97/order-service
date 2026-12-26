@@ -26,8 +26,8 @@ import java.util.List;
 
 /**
  * Access tokens (ADR 0008) with oms-core's {@link OmsSecurity}: three chains, settings under {@code oms.security}
- * (application.yaml). {@code /v1} and {@code /internal} are ENFORCE: every store-order endpoint needs a user token, and
- * {@code StoreAccessGuard} decides the store; an {@code /internal} path is open only to the services named for it in
+ * (application.yaml). {@code /v1} and {@code /internal} are ENFORCE: every endpoint needs a user token; for store orders
+ * {@code StoreAccessGuard} decides the store, and {@code /v1/order/me} is the token's own customer; an {@code /internal} path is open only to the services named for it in
  * {@code app.security.internal-access} ({@link InternalAccess}). Every other path is denied, except the actuator health and metrics on the
  * management port ({@link ManagementPortRequestMatcher}; Spring Boot applies this filter chain to the management
  * context too) and the API docs with {@code public-docs} (localdev). Denials are counted
@@ -90,7 +90,7 @@ public class SecurityConfig {
         return security.otherChain(http, rules -> rules.requestMatchers(actuator).permitAll());
     }
 
-    /** Resolves {@code @CurrentUser UserId} parameters. Static: no cycle with the security beans. */
+    /** Resolves {@code @CurrentUser UserId} and {@code @CurrentCustomer CustomerId} parameters. Static: no cycle with the security beans. */
     @Configuration(proxyBeanMethods = false)
     static class CurrentUserMvcConfig implements WebMvcConfigurer {
 
@@ -103,6 +103,7 @@ public class SecurityConfig {
         @Override
         public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
             resolvers.add(security.currentUserResolver());
+            resolvers.add(security.currentCustomerResolver());
         }
     }
 }

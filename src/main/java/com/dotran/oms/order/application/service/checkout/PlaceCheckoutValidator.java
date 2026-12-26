@@ -2,6 +2,8 @@ package com.dotran.oms.order.application.service.checkout;
 
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
 import com.dotran.oms.order.application.config.CheckoutProperties;
+import com.dotran.oms.order.application.support.AddressRules;
+import com.dotran.oms.order.application.support.ContractText;
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import lombok.RequiredArgsConstructor;
@@ -13,7 +15,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * The rules of the PlaceCheckout contract that a readable command can break; each break is an INVALID_REQUEST reason
@@ -33,15 +34,8 @@ public class PlaceCheckoutValidator {
     static final int MAX_NOTE_LENGTH = 100;
     static final int MIN_QUANTITY = 1;
     static final int MAX_QUANTITY = 99;
-    static final int MAX_LINE1 = 255;
-    static final int MAX_LINE2 = 255;
-    static final int MAX_WARD = 100;
-    static final int MAX_DISTRICT = 100;
-    static final int MAX_CITY = 100;
-    static final int MAX_POSTAL_CODE = 20;
     static final int MAX_RECIPIENT_NAME = 255;
     static final int MAX_PHONE = 32;
-    private static final Pattern COUNTRY = Pattern.compile("^[A-Z]{2}$");
 
     private final CheckoutProperties properties;
 
@@ -97,7 +91,7 @@ public class PlaceCheckoutValidator {
             boolean badQuantity = line.quantity() == null || line.quantity() < MIN_QUANTITY
                     || line.quantity() > MAX_QUANTITY;
             // Absent is fine; one that is there is never blank (cart-service sends a blank note as no note).
-            boolean badNote = line.note() != null && !text(line.note(), MAX_NOTE_LENGTH, true);
+            boolean badNote = line.note() != null && !ContractText.valid(line.note(), MAX_NOTE_LENGTH, true);
             if (duplicateLineId || duplicateSku || badQuantity || badNote || line.lineId() == null
                     || line.productId() == null) {
                 reasons.add(RejectionReason.line(RejectionCode.INVALID_REQUEST, storeId, line.sku()));
@@ -110,40 +104,15 @@ public class PlaceCheckoutValidator {
      * no unpaired surrogate.
      */
     static boolean storable(String sku) {
-        return text(sku, MAX_SKU_LENGTH, true);
+        return ContractText.valid(sku, MAX_SKU_LENGTH, true);
     }
 
     private static boolean validDelivery(PlaceCheckoutCmd.Delivery delivery) {
         if (delivery == null || delivery.address() == null) {
             return false;
         }
-        PlaceCheckoutCmd.Address a = delivery.address();
-        return text(a.line1(), MAX_LINE1, true)
-                && text(a.line2(), MAX_LINE2, false)
-                && text(a.ward(), MAX_WARD, false)
-                && text(a.district(), MAX_DISTRICT, false)
-                && text(a.city(), MAX_CITY, true)
-                && a.country() != null && COUNTRY.matcher(a.country()).matches()
-                && text(a.postalCode(), MAX_POSTAL_CODE, false)
-                && text(delivery.recipientName(), MAX_RECIPIENT_NAME, true)
-                && text(delivery.phone(), MAX_PHONE, true);
-    }
-
-    /**
-     * A text field of the contract: absent only when optional (an optional field may also be empty); when required,
-     * not blank ({@link String#isBlank()}, i.e. {@link Character#isWhitespace}); at most {@code max} code points; no NUL
-     * and no unpaired surrogate ({@code codePoints()} yields a lone or reversed half as its own surrogate value).
-     */
-    static boolean text(String value, int max, boolean required) {
-        if (value == null) {
-            return !required;
-        }
-        if (required && value.isBlank()) {
-            return false;
-        }
-        if (value.codePointCount(0, value.length()) > max) {
-            return false;
-        }
-        return value.codePoints().noneMatch(c -> c == 0 || (c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE));
+        return AddressRules.brokenFields(delivery.address()).isEmpty()
+                && ContractText.valid(delivery.recipientName(), MAX_RECIPIENT_NAME, true)
+                && ContractText.valid(delivery.phone(), MAX_PHONE, true);
     }
 }

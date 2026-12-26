@@ -79,6 +79,24 @@ class StoresOrderQuoteClientTest {
                     body = n == 1 ? "" : OK_BODY.formatted(store, product);
                 }
                 case "503" -> status = 503;
+                case "busy" -> {
+                    status = 503;
+                    body = "{\"error\":\"Busy\",\"code\":\"ORDER_QUOTE_BUSY\",\"status\":503}";
+                }
+                case "keys" -> {
+                    status = 503;
+                    body = "{\"code\":\"AUTH_UNAVAILABLE\"}";
+                }
+                case "503html" -> {
+                    status = 503;
+                    body = "<html>";
+                }
+                case "with-address" -> {
+                    status = 200;
+                    body = OK_BODY.formatted(store, product).replace("\"maxOrdersPerDay\":40}",
+                            "\"maxOrdersPerDay\":40,\"name\":\"Q1 Shop\",\"address\":{\"phone\":\"1\",\"addressLine1\":\"5 Hai Ba Trung\","
+                                    + "\"addressLine2\":null,\"province\":\"P\",\"city\":\"HCM\",\"country\":\"VN\"}}");
+                }
                 case "503then200" -> {
                     status = n == 1 ? 503 : 200;
                     body = n == 1 ? "" : OK_BODY.formatted(store, product);
@@ -215,6 +233,36 @@ class StoresOrderQuoteClientTest {
                         assertThat(ok.quote().autoAcceptOrder()).isFalse();
                         assertThat(ok.quote().preparationTimeMinutes()).isNull();
                     });
+        }
+    }
+
+    @Test
+    @DisplayName("the store's name and address: read when sent, null when not")
+    void nameAndAddress() {
+        var client = client(Duration.ofSeconds(3));
+        assertThat(client.quote(MERCHANT, storeWith("with-address"), List.of(), Duration.ofSeconds(20)))
+                .isInstanceOfSatisfying(QuoteResult.Ok.class, ok -> {
+                    assertThat(ok.quote().storeName()).isEqualTo("Q1 Shop");
+                    assertThat(ok.quote().storeAddress()).isEqualTo(new com.dotran.oms.order.application.dto.quote.StoreAddress(
+                            "5 Hai Ba Trung", null, null, null, "P", "HCM", "VN", null));
+                });
+        assertThat(client.quote(MERCHANT, storeWith("ok"), List.of(), Duration.ofSeconds(20)))
+                .isInstanceOfSatisfying(QuoteResult.Ok.class, ok -> {
+                    assertThat(ok.quote().storeName()).isNull();
+                    assertThat(ok.quote().storeAddress()).isNull();
+                });
+    }
+
+    @Test
+    @DisplayName("503 ORDER_QUOTE_BUSY → Busy after 2 calls; a 503 with another code or an unreadable body → Unavailable")
+    void busy() {
+        StoresOrderQuoteClient client = client(Duration.ofSeconds(3));
+        UUID busy = storeWith("busy");
+        assertThat(client.quote(MERCHANT, busy, List.of(), Duration.ofSeconds(20))).isEqualTo(new QuoteResult.Busy());
+        assertThat(calls.get(busy.toString()).get()).isEqualTo(2);
+        for (String other : List.of("keys", "503html")) {
+            assertThat(client.quote(MERCHANT, storeWith(other), List.of(), Duration.ofSeconds(20))).as(other)
+                    .isEqualTo(new QuoteResult.Unavailable("HTTP 503"));
         }
     }
 

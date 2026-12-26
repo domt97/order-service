@@ -15,7 +15,11 @@ public sealed interface QuoteResult {
     record BadRequest() implements QuoteResult {
     }
 
-    /** 5xx, another 4xx, a timeout, a connection failure, an unreadable body, or no budget left. STORE_UNAVAILABLE. */
+    /** 503 ORDER_QUOTE_BUSY: stores-service has no free place for another quote; nothing was read. STORE_UNAVAILABLE. */
+    record Busy() implements QuoteResult {
+    }
+
+    /** Another 5xx, another 4xx, a timeout, a connection failure, an unreadable body, or no budget left. STORE_UNAVAILABLE. */
     record Unavailable(String why) implements QuoteResult {
     }
 }

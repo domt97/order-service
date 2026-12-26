@@ -65,17 +65,17 @@ class PlaceCheckoutServiceTest {
                 Duration.ofSeconds(20));
         service = new PlaceCheckoutService(checkoutRepository, transactions, new PlaceCheckoutValidator(properties),
                 new QuoteReasonMapper(), orderQuoteClient, new CheckoutReplyFactory(), new PlacementPlanner(),
-                properties, StockSagaProperties.defaults(), clock);
+                properties, StockSagaProperties.defaults(), clock, clock::advance);
     }
 
     private static QuoteResult closedStore() {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", false, List.of("OUTSIDE_HOURS"),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null));
     }
 
     private static QuoteResult openStore() {
         return new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null));
     }
 
     private static Checkout stored(PlaceCheckoutCmd cmd, CheckoutStatus status, RejectionCode code) {
@@ -201,11 +201,11 @@ class PlaceCheckoutServiceTest {
                 new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(
                         new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M",
                                 new java.math.BigDecimal("25000"))), "q-1", "Asia/Ho_Chi_Minh",
-                        java.time.LocalDate.of(2026, 11, 16), null, false, null)),
+                        java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null)),
                 new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(
                         new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M",
                                 new java.math.BigDecimal("-1"))), "HCM01", "Asia/Ho_Chi_Minh",
-                        java.time.LocalDate.of(2026, 11, 16), null, false, null)));
+                        java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null)));
         assertThat(service.place(Checkouts.valid().build())).isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);
         assertThat(service.place(Checkouts.valid().cartVersion(4).build()))
                 .isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);
@@ -381,6 +381,58 @@ class PlaceCheckoutServiceTest {
         assertThat(row.getValue().reasons())
                 .containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, secondStore));
         verify(orderQuoteClient, never()).quote(any(), eq(secondStore), anyList(), any());
+    }
+
+    @Test
+    @DisplayName("stores-service busy for 2 s: asked again every second, then placed")
+    void busyThenPlaced() {
+        when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
+        when(orderQuoteClient.quote(any(), any(), anyList(), any()))
+                .thenReturn(new QuoteResult.Busy(), new QuoteResult.Busy(), openStore());
+        when(transactions.place(any(), any())).thenReturn(PlaceResult.PLACEMENT_STARTED);
+        assertThat(service.place(Checkouts.valid().build())).isEqualTo(PlaceCheckoutOutcome.PLACEMENT_STARTED);
+        verify(orderQuoteClient).quote(any(), any(), anyList(), eq(Duration.ofSeconds(20)));
+        verify(orderQuoteClient).quote(any(), any(), anyList(), eq(Duration.ofSeconds(19)));
+        verify(orderQuoteClient).quote(any(), any(), anyList(), eq(Duration.ofSeconds(18)));
+    }
+
+    @Test
+    @DisplayName("busy for the whole budget: STORE_UNAVAILABLE; the last try had 1 s left and none came after it")
+    void busyForTheWholeBudget() {
+        when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Busy());
+        when(transactions.storeOutcome(any(), any())).thenReturn(true);
+        assertThat(service.place(Checkouts.valid().build())).isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);
+        verify(orderQuoteClient, times(20)).quote(any(), any(), anyList(), any());
+        verify(orderQuoteClient).quote(any(), any(), anyList(), eq(Duration.ofSeconds(1)));
+        ArgumentCaptor<Checkout> row = ArgumentCaptor.forClass(Checkout.class);
+        verify(transactions).storeOutcome(row.capture(), any());
+        assertThat(row.getValue().reasons()).containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, STORE));
+    }
+
+    @Test
+    @DisplayName("another failure is not asked again; an interrupt during the wait stores nothing")
+    void noRetryAndInterrupt() {
+        when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Unavailable("HTTP 503"));
+        when(transactions.storeOutcome(any(), any())).thenReturn(true);
+        service.place(Checkouts.valid().build());
+        verify(orderQuoteClient, times(1)).quote(any(), any(), anyList(), any());
+
+        CheckoutProperties properties = new CheckoutProperties(null, null, null);
+        PlaceCheckoutService stopping = new PlaceCheckoutService(checkoutRepository, transactions,
+                new PlaceCheckoutValidator(properties), new QuoteReasonMapper(), orderQuoteClient, new CheckoutReplyFactory(),
+                new PlacementPlanner(), properties, StockSagaProperties.defaults(), clock, duration -> {
+                    throw new InterruptedException();
+                });
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Busy());
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> stopping.place(Checkouts.valid().build()))
+                    .isInstanceOf(IllegalStateException.class);
+        } finally {
+            assertThat(Thread.interrupted()).as("the interrupt is kept").isTrue();
+        }
+        verify(transactions, times(1)).storeOutcome(any(), any());
     }
 
     @Test

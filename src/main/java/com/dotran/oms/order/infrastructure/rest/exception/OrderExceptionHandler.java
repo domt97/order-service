@@ -6,6 +6,8 @@ import com.dotran.oms.core.logging.LogSanitizer;
 import com.dotran.oms.core.rest.ErrorResponse;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
 import com.dotran.oms.order.application.metrics.SagaMetrics.FailureKind;
+import com.dotran.oms.order.application.service.delivery.DeliveryQuotesBusyException;
+import com.dotran.oms.order.application.service.delivery.DeliveryQuotesClosedException;
 import com.dotran.oms.order.application.support.DbFailures;
 import com.dotran.oms.order.domain.exception.StoreDecisionException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,6 +38,7 @@ import java.time.Instant;
  *   <li>409: a refused accept or reject, with its code (codes are API, service CLAUDE.md).</li>
  *   <li>503 ORDER_BUSY with Retry-After: 1 for a lock or statement timeout or a deadlock; any other database failure
  *       is a 500. Both log {@link DbFailures#describe} only: a database message can carry delivery data (BR-ORD-15).</li>
+ *   <li>503 CHECKOUT_NOT_OPEN and DELIVERY_QUOTES_BUSY (with Retry-After) of the delivery quotes.</li>
  * </ul>
  */
 @RestControllerAdvice
@@ -63,6 +66,18 @@ public class OrderExceptionHandler extends GlobalExceptionHandler {
         log.error("Database failure, answered 500: {}", DbFailures.describe(ex));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(body(HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error", null, request));
+    }
+
+    @ExceptionHandler(DeliveryQuotesClosedException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public ErrorResponse deliveryQuotesClosed(DeliveryQuotesClosedException ex, HttpServletRequest request) {
+        return body(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), DeliveryQuotesClosedException.CODE, request);
+    }
+
+    @ExceptionHandler(DeliveryQuotesBusyException.class)
+    public ResponseEntity<ErrorResponse> deliveryQuotesBusy(DeliveryQuotesBusyException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "1")
+                .body(body(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), DeliveryQuotesBusyException.CODE, request));
     }
 
     @Override

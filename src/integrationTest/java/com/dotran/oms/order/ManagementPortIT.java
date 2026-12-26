@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -38,9 +39,13 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.kafka.merchant-members.enabled=false",
         // This context stays open: a second run of its jobs would take rows of the tests that follow.
         "app.stock.job-delay=PT1H",
-        "app.acceptance.job.delay=PT1H"
+        "app.acceptance.job.delay=PT1H",
+        // The quotes are off as committed and there is no delivery partner: the service starts all the same.
+        "app.delivery-quotes.purge.delay=PT1H",
+        "app.delivery-quotes.purge.initial-delay=PT1H"
 })
 @DisplayName("Management port (real servers)")
+@org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 class ManagementPortIT {
 
     @DynamicPropertySource
@@ -75,9 +80,37 @@ class ManagementPortIT {
         assertThat(status(managementPort, "/actuator/metrics/order.access.denied", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics/order.service.token.failures", null)).isEqualTo(200);
         assertThat(status(managementPort, "/actuator/metrics/order.checkout.expired", null)).isEqualTo(200);
+        assertThat(status(managementPort, "/actuator/metrics/order.delivery.quotes", null)).isEqualTo(200);
         assertThat(status(managementPort, "/nope", null)).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/health", "Bearer garbage")).isEqualTo(401);
         assertThat(status(managementPort, "/actuator/env", null)).isEqualTo(401);
+    }
+
+    /** Real Tomcat; the request log itself runs only for a signed-in caller: DeliveryQuoteLoggingTest covers that. */
+    @Test
+    @DisplayName("an address sent as a form or multipart: 415 before security; JSON and no content type go on")
+    void addressAsForm(CapturedOutput output) throws Exception {
+        String multipart = "--b\r\nContent-Disposition: form-data; name=\"line1\"\r\n\r\n81 Zed Street\r\n--b--\r\n";
+        String json = "{\"address\":{\"line1\":\"81 Zed Street\"}}";
+        for (String[] call : new String[][]{{"application/x-www-form-urlencoded", json},
+                {"application/x-www-form-urlencoded; charset=UTF-8", "line1=81+Zed+Street"},
+                {"Application/X-WWW-Form-Urlencoded", json}, {"multipart/form-data; boundary=b", multipart},
+                {"multipart/mixed; boundary=b", multipart}, {"text/plain", json}, {"nonsense", json}}) {
+            assertThat(post(call[0], call[1])).as(call[0]).isEqualTo(415);
+        }
+        assertThat(post("application/json; charset=utf-8", json)).as("JSON goes on to security").isEqualTo(401);
+        assertThat(post(null, json)).as("no content type goes on to security").isEqualTo(401);
+        assertThat(output.getAll()).doesNotContain("Zed");
+    }
+
+    private int post(String contentType, String body) throws Exception {
+        HttpRequest.Builder request = HttpRequest
+                .newBuilder(URI.create("http://localhost:" + serverPort + "/v1/order/me/delivery-quotes"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString(body));
+        if (contentType != null) {
+            request.header("Content-Type", contentType);
+        }
+        return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
     }
 
     @Test

@@ -10,11 +10,13 @@ import java.util.UUID;
  * strings: they are stores-service's vocabulary, mapped by {@code QuoteReasonMapper}. The placement fields (code, local
  * day, daily cap, names, prices) are snapshotted onto the orders; {@code localDate} is null when the store's time zone
  * cannot be read. {@code autoAcceptOrder} and {@code preparationTimeMinutes} (null when the store has none) are the
- * store's acceptance settings, copied onto the order (BR-STO-05, BR-STO-08, decision Q-D).
+ * store's acceptance settings, copied onto the order (BR-STO-05, BR-STO-08, decision Q-D). {@code storeName} and {@code storeAddress} (the
+ * pick-up address of a delivery) may be null.
  */
 public record OrderQuote(String merchantStatus, String storeCurrency, boolean open, List<String> reasons,
                          List<SkuQuote> skus, String storeCode, String timeZone, LocalDate localDate,
-                         Integer maxOrdersPerDay, boolean autoAcceptOrder, Integer preparationTimeMinutes) {
+                         Integer maxOrdersPerDay, boolean autoAcceptOrder, Integer preparationTimeMinutes,
+                         String storeName, StoreAddress storeAddress) {
 
     public OrderQuote {
         reasons = reasons == null ? List.of() : List.copyOf(reasons);
