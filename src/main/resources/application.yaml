@@ -31,6 +31,10 @@ spring:
         # name, phone and address) and a failed batch entry's SQL with its values into the exception message, and so
         # into the logs and the DLT headers. Every connection to this database must set it (see Flyway below).
         logServerErrorDetail: false
+        # Seconds. Ends a statement or commit on a connection whose network is gone: the other timeouts ask the server to
+        # cancel, which needs the network. Must stay above every statement and transaction timeout, and it is part of the
+        # listeners' poll sums. Flyway shares this DataSource: a migration statement that needs longer must raise it.
+        socketTimeout: 15
 
   jpa:
     open-in-view: false
@@ -92,23 +96,24 @@ app:
       # (open question 58); acceptance and store-staff identity are built): an accepted order holds its stock sold and
       # nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
-      # Poll sizing (max.poll.records=1 on the listener): worst case per record = lookup (Hikari wait 20 s) + quoting
-      # <= quote-budget (20 s) + placement transaction (20 s wait + 10 s) + DailyCapReached -> outcome transaction
-      # (20 s + 5 s) + re-read after a lost insert (20 s wait) + CheckoutPlaced or CONTENT_MISMATCH transaction
-      # (20 s + 5 s) = 140 s, + 60 s backoff = 200 s < max.poll.interval.ms (300 s). Re-check when one changes.
+      # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
+      # record = lookup (Hikari wait 20 s + 15 s) + quoting <= quote-budget (20 s) + placement transaction (20 s wait +
+      # 10 s + 15 s) + DailyCapReached -> outcome transaction (20 s + 5 s + 15 s) + re-read after a lost insert (20 s +
+      # 15 s) + CheckoutPlaced or CONTENT_MISMATCH transaction (20 s + 5 s + 15 s) = 215 s, + 60 s backoff = 275 s
+      # < max.poll.interval.ms (300 s). Re-check when one changes.
       enabled: ${PLACE_CHECKOUT_ENABLED:false}
     stock-replies:
       # The five inventory reply listeners (StockReserved, ...): on, also while PlaceCheckout is off, so a started
       # saga always ends. false only for a local run without Kafka. Also gates their five DLT topic beans.
-      # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 10 s transaction per record
-      # = 5 x 30 s = 150 s, + 60 s backoff = 210 s < max.poll.interval.ms (300 s). Re-check when one changes.
+      # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 10 s transaction + 15 s
+      # socketTimeout per record = 5 x 45 s = 225 s, + 60 s backoff = 285 s < max.poll.interval.ms (300 s). Re-check when one changes.
       enabled: ${STOCK_REPLIES_ENABLED:true}
     merchant-members:
       # stores-service's membership snapshots into the store_access projection (ADR 0008): on. false freezes the
       # projection (startup WARN): new members are refused and revocations never apply. Also gates
       # MerchantMemberChanged.DLT. A lock, statement or transaction timeout is retried without limit on this topic.
-      # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 5 s transaction per record
-      # = 5 x 25 s = 125 s, + 60 s backoff = 185 s < max.poll.interval.ms (300 s). Re-check when one changes.
+      # Poll sizing (max.poll.records=5): one connection wait (20 s) + one 5 s transaction + 15 s
+      # socketTimeout per record = 5 x 40 s = 200 s, + 60 s backoff = 260 s < max.poll.interval.ms (300 s). Re-check when one changes.
       enabled: ${MERCHANT_MEMBERS_ENABLED:true}
     # Replication factor of the dead-letter topics (PlaceCheckout.DLT, the stock-reply DLTs, MerchantMemberChanged.DLT);
     # 3 in production.
@@ -130,7 +135,8 @@ app:
     job-delay: ${STOCK_JOB_DELAY:PT10S}
     # No reserve timeout until this long after start: replies queued while the service was down are read first.
     startup-grace: ${STOCK_STARTUP_GRACE:PT150S}
-    # A run stops starting new calls after this; worst run 85 s (timeout) / 90 s (re-send), see StockCommandResendService.
+    # A run stops starting new calls after this; worst run 100 s (timeout) / 105 s (re-send), see
+    # StockCommandResendService: 15 s socketTimeout counts once, a broken connection ends the run.
     run-budget: ${STOCK_RUN_BUDGET:PT5S}
     # Checkouts per timeout run, orders per re-send batch (max 50).
     batch-size: ${STOCK_BATCH_SIZE:50}
@@ -142,7 +148,7 @@ app:
     # (Q-G). enabled=false is the kill switch: runs still refresh the gauge
     # order.saga.acceptance.oldest.overdue.seconds but reject nothing, so overdue orders keep their stock and the
     # overdue alert fires. Worst run: 50 orders x 10 s transaction, but the 5 s budget is
-    # checked before each one, so a run starts no order after 5 s.
+    # checked before each one, so a run starts no order after 5 s; + 15 s socketTimeout once (it ends the run).
     job:
       enabled: ${ACCEPT_JOB_ENABLED:true}
       delay: ${ACCEPT_JOB_DELAY:PT10S}

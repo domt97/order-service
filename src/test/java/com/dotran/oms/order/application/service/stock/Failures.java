@@ -28,6 +28,12 @@ final class Failures {
         return new OrderRef(OrderId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()));
     }
 
+    /** A connection that broke during a statement, as it arrives here: the rollback's failure replaced the first one. */
+    static RuntimeException brokenConnection() {
+        return new org.springframework.orm.jpa.JpaSystemException(new org.hibernate.TransactionException(
+                "Unable to rollback against JDBC Connection", new java.sql.SQLException("Connection is closed")));
+    }
+
     static RuntimeException connection() {
         return new DataAccessResourceFailureException("down");
     }

@@ -171,6 +171,20 @@ class ReserveTimeoutServiceTest {
     }
 
     @Test
+    @DisplayName("defer on a connection that breaks during the statement: run stops, jobAborted once")
+    void deferBrokenConnection() {
+        afterGrace();
+        CheckoutRef bad = Failures.checkout();
+        when(tx.expireOneDue(any())).thenThrow(Failures.on(bad, Failures.persistent()));
+        when(tx.deferReserve(bad)).thenThrow(Failures.brokenConnection());
+        assertThat(service.run()).isEqualTo(RunResult.ABORTED);
+        verify(tx, times(1)).expireOneDue(any());
+        verify(metrics, times(1)).jobFailure(JOB, FailureKind.PERSISTENT);
+        verify(metrics).jobAborted(JOB);
+        verify(metrics, never()).jobRunClean(anyString());
+    }
+
+    @Test
     @DisplayName("the 5 s budget is checked before each call; at most 50 checkouts per run")
     void bounded() {
         afterGrace();

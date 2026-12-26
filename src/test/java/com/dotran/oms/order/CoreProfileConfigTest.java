@@ -61,6 +61,13 @@ class CoreProfileConfigTest {
     }
 
     @Test
+    @DisplayName("socketTimeout 15 s: ends a transaction whose network is gone; above every transaction timeout (10 s)")
+    void socketTimeout() {
+        runner.run(context -> assertThat(context.getEnvironment()
+                .getProperty("spring.datasource.hikari.data-source-properties.socketTimeout")).isEqualTo("15"));
+    }
+
+    @Test
     @DisplayName("pool 20, scheduler pool 3 (one per job), actuator exposes health and metrics only, on port 9068")
     void poolsAndActuator() {
         runner.run(context -> {
