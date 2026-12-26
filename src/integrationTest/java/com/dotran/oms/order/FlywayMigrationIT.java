@@ -26,7 +26,7 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V8 applied into schema orders, with its history table")
+    @DisplayName("V1 to V9 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
@@ -34,8 +34,8 @@ class FlywayMigrationIT extends PostgresIT {
                 + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access')"))
                 .isEqualTo(8);
         assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
-                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8') AND success"))
-                .isEqualTo(8);
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9') AND success"))
+                .isEqualTo(9);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -241,5 +241,29 @@ class FlywayMigrationIT extends PostgresIT {
         // An accepted order moves on to the later states keeping its acceptance columns.
         assertThat(jdbc.update("UPDATE orders SET status = 'PREPARING' WHERE id = ?", accepted)).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM orders")).isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("V9: only an EXPIRED checkout may lack its content hash and causation id; with both every status passes")
+    void checkoutContentCheck() {
+        String insert = "INSERT INTO checkouts (id, customer_id, cart_id, cart_version, status, content_hash, reasons, "
+                + "causation_id, created_at, reserve_due_at) "
+                + "VALUES (?, ?, ?, 1, ?, CAST(? AS char(64)), '[]', CAST(? AS uuid), now(), now())";
+        String hash = "a".repeat(64);
+        String causation = UUID.randomUUID().toString();
+        for (String status : java.util.List.of("PENDING", "PLACED", "REJECTED", "STALE", "EXPIRED")) {
+            for (String[] content : new String[][]{{null, null}, {hash, null}, {null, causation}}) {
+                org.assertj.core.api.ThrowableAssert.ThrowingCallable row = () -> jdbc.update(insert, UUID.randomUUID(),
+                        UUID.randomUUID(), UUID.randomUUID(), status, content[0], content[1]);
+                if (status.equals("EXPIRED")) {
+                    org.assertj.core.api.Assertions.assertThatCode(row).doesNotThrowAnyException();
+                } else {
+                    assertThatThrownBy(row).isInstanceOf(DataIntegrityViolationException.class)
+                            .hasMessageContaining("ck_checkouts_content");
+                }
+            }
+            assertThat(jdbc.update(insert, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), status, hash,
+                    causation)).isEqualTo(1);
+        }
     }
 }

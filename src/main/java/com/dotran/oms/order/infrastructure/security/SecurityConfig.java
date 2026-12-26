@@ -1,5 +1,6 @@
 package com.dotran.oms.order.infrastructure.security;
 
+import com.dotran.oms.core.security.InternalAccess;
 import com.dotran.oms.core.security.OmsSecurity;
 import com.dotran.oms.core.security.OmsSecurityProperties;
 import com.dotran.oms.core.security.SecurityDenialListener;
@@ -26,7 +27,8 @@ import java.util.List;
 /**
  * Access tokens (ADR 0008) with oms-core's {@link OmsSecurity}: three chains, settings under {@code oms.security}
  * (application.yaml). {@code /v1} and {@code /internal} are ENFORCE: every store-order endpoint needs a user token, and
- * {@code StoreAccessGuard} decides the store. Every other path is denied, except the actuator health and metrics on the
+ * {@code StoreAccessGuard} decides the store; an {@code /internal} path is open only to the services named for it in
+ * {@code app.security.internal-access} ({@link InternalAccess}). Every other path is denied, except the actuator health and metrics on the
  * management port ({@link ManagementPortRequestMatcher}; Spring Boot applies this filter chain to the management
  * context too) and the API docs with {@code public-docs} (localdev). Denials are counted
  * ({@code order.security.denied{reason}}), and so are failed key fetches ({@code security.jwks.fetch.failures}), when a
@@ -58,10 +60,18 @@ public class SecurityConfig {
         return security;
     }
 
+    /** Which service may call which {@code /internal} path. */
+    @Bean
+    @ConfigurationProperties("app.security")
+    public InternalAccess internalAccess() {
+        return new InternalAccess();
+    }
+
     @Bean
     @Order(1)
-    public SecurityFilterChain internalChain(HttpSecurity http, OmsSecurity security) throws Exception {
-        return security.internalChain(http);
+    public SecurityFilterChain internalChain(HttpSecurity http, OmsSecurity security, InternalAccess access)
+            throws Exception {
+        return security.internalChain(http, access);
     }
 
     @Bean

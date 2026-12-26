@@ -94,6 +94,16 @@ public class CheckoutTransactions {
         return inserted;
     }
 
+    /**
+     * Stores the key as EXPIRED; false (nothing written) when it already has a row. No outbox message: the caller of
+     * by-key/expire gets the answer directly. Waits at most 2 s for a placement that is inserting the same key.
+     */
+    @Transactional(timeout = TRANSACTION_TIMEOUT_SECONDS)
+    public boolean storeExpired(Checkout checkout) {
+        transactionTimeoutRepository.applyLocal(LOCK_TIMEOUT, STATEMENT_TIMEOUT);
+        return checkoutRepository.insertIfAbsent(checkout);
+    }
+
     /** A reply without a checkout change (republished outcome, CONTENT_MISMATCH). */
     @Transactional(timeout = TRANSACTION_TIMEOUT_SECONDS)
     public void publish(OutboxMessage reply) {

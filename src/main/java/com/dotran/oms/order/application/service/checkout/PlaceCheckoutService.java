@@ -32,7 +32,7 @@ import java.util.UUID;
  * Checkout intake (ADR 0007), pre-reserve part. Order of the steps:
  * <ol>
  *   <li>the key's stored row (for this customer) answers every copy: same content → its outcome again, other content
- *       → CONTENT_MISMATCH;</li>
+ *       → CONTENT_MISMATCH; a key stored as EXPIRED answers EXPIRED whatever the content;</li>
  *   <li>contract rules → INVALID_REQUEST;</li>
  *   <li>no row and requestedAt older than the STALE window → STALE;</li>
  *   <li>one order-quote per store (outside any transaction, within the quote budget) → BR-ORD-02 reasons;</li>
@@ -122,7 +122,7 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
     }
 
     private PlaceCheckoutOutcome resolveExisting(Checkout row, PlaceCheckoutCmd cmd, String hash) {
-        if (!row.sameContent(hash)) {
+        if (!row.answers(hash)) {
             return contentMismatch(cmd);
         }
         if (row.isPlaced()) {

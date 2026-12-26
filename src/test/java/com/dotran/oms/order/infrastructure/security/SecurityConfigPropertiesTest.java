@@ -1,5 +1,6 @@
 package com.dotran.oms.order.infrastructure.security;
 
+import com.dotran.oms.core.security.InternalAccess;
 import com.dotran.oms.core.security.OmsSecurityProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -53,5 +54,18 @@ class SecurityConfigPropertiesTest {
         assertThat(p.isPublicDocs()).isTrue();
         assertThat(p.getV1Mode()).isEqualTo(OmsSecurityProperties.V1Mode.ENFORCE);
         p.validate();
+    }
+
+    @Test
+    @DisplayName("internal-access: by-key/expire for cart-service only, nothing else; the list is valid")
+    void committedInternalAccess() {
+        InternalAccess[] access = new InternalAccess[1];
+        runner.run(context -> access[0] =
+                Binder.get(context.getEnvironment()).bind("app.security", InternalAccess.class).get());
+        assertThat(access[0].getInternalAccess()).singleElement().satisfies(e -> {
+            assertThat(e.getPath()).isEqualTo("POST /internal/v1/order/customers/*/checkouts/by-key/expire");
+            assertThat(e.getClients()).containsExactly("cart-service");
+        });
+        access[0].validate();
     }
 }

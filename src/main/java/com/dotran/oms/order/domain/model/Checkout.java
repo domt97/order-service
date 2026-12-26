@@ -5,6 +5,7 @@ import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.order.common.id.CartId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.CheckoutStatus;
+import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 
 import java.time.Instant;
@@ -15,6 +16,7 @@ import java.util.Objects;
  * The outcome stored under a checkout key (cart id + cart version, BR-ORD-05). Customer-owned (system rule 4). The
  * content hash decides whether a later command with the same key is the same checkout. A PENDING checkout (placement
  * started, waiting for inventory's replies) carries {@code reserveDueAt}: the reserve-timeout job decides it then.
+ * An EXPIRED checkout was stored without its command (by-key/expire): it has no content hash and no causation id.
  */
 public record Checkout(CheckoutId id, CustomerId customerId, CartId cartId, long cartVersion, CheckoutStatus status,
                        String contentHash, List<RejectionReason> reasons, EventId causationId, Instant requestedAt,
@@ -25,8 +27,10 @@ public record Checkout(CheckoutId id, CustomerId customerId, CartId cartId, long
         Objects.requireNonNull(customerId, "customerId");
         Objects.requireNonNull(cartId, "cartId");
         Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(contentHash, "contentHash");
-        Objects.requireNonNull(causationId, "causationId");
+        if (status != CheckoutStatus.EXPIRED) {
+            Objects.requireNonNull(contentHash, "contentHash");
+            Objects.requireNonNull(causationId, "causationId");
+        }
         reasons = reasons == null ? null : List.copyOf(reasons);
         if (isRejectedOutcome(status) && (reasons == null || reasons.isEmpty())) {
             throw new IllegalArgumentException(status + " checkout needs at least one reason");
@@ -54,6 +58,12 @@ public record Checkout(CheckoutId id, CustomerId customerId, CartId cartId, long
                 RejectionReason.normalise(reasons), causationId, requestedAt, now, null, null, now);
     }
 
+    /** The key is given up without a stored outcome: whatever command comes later is answered EXPIRED (ADR 0007). */
+    public static Checkout expired(CustomerId customerId, CartId cartId, long cartVersion, Instant now) {
+        return new Checkout(CheckoutId.newId(), customerId, cartId, cartVersion, CheckoutStatus.EXPIRED, null,
+                List.of(RejectionReason.checkout(RejectionCode.EXPIRED)), null, null, now, null, null, now);
+    }
+
     /** REJECTED, STALE and EXPIRED answer every copy of the command with their stored reasons. */
     public boolean answersWithRejection() {
         return isRejectedOutcome(status);
@@ -63,8 +73,12 @@ public record Checkout(CheckoutId id, CustomerId customerId, CartId cartId, long
         return status == CheckoutStatus.PLACED;
     }
 
-    public boolean sameContent(String hash) {
-        return contentHash.equals(hash);
+    /**
+     * Whether this row answers a command with this content hash (BR-ORD-05). An EXPIRED key answers every command: it
+     * never saw a content to compare with.
+     */
+    public boolean answers(String hash) {
+        return status == CheckoutStatus.EXPIRED || contentHash.equals(hash);
     }
 
     private static boolean isRejectedOutcome(CheckoutStatus status) {

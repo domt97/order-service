@@ -403,4 +403,24 @@ class PlaceCheckoutServiceTest {
         verify(transactions, never()).publish(any());
         verify(transactions, never()).storeOutcome(any(), any());
     }
+
+    @Test
+    @DisplayName("a key stored as EXPIRED: any command is answered EXPIRED with its checkoutId, never CONTENT_MISMATCH")
+    void expiredKey() {
+        PlaceCheckoutCmd cmd = Checkouts.valid().build();
+        Checkout row = Checkout.expired(cmd.customerId(), cmd.cartId(), 3, NOW.minusSeconds(60));
+        when(checkoutRepository.findByKey(cmd.cartId(), 3, cmd.customerId())).thenReturn(Optional.of(row));
+
+        assertThat(service.place(cmd)).isEqualTo(PlaceCheckoutOutcome.REPUBLISHED);
+
+        ArgumentCaptor<OutboxMessage> reply = ArgumentCaptor.forClass(OutboxMessage.class);
+        verify(transactions).publish(reply.capture());
+        assertThat(payload(reply.getValue()).checkoutId()).isEqualTo(row.id().getValue());
+        assertThat(payload(reply.getValue()).causationId()).isEqualTo(cmd.eventId().getValue());
+        assertThat(payload(reply.getValue()).reasons()).extracting(CheckoutRejectedEvent.Reason::code)
+                .containsExactly("EXPIRED");
+        verify(orderQuoteClient, never()).quote(any(), any(), anyList(), any());
+        verify(transactions, never()).place(any(), any());
+        verify(transactions, never()).storeOutcome(any(), any());
+    }
 }

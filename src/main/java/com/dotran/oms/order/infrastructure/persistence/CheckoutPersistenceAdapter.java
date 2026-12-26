@@ -89,7 +89,7 @@ public class CheckoutPersistenceAdapter implements CheckoutRepository {
                 .addValue("status", c.status().name())
                 .addValue("contentHash", c.contentHash())
                 .addValue("reasons", values.reasonsJson(c.reasons()))
-                .addValue("causationId", c.causationId().getValue())
+                .addValue("causationId", c.causationId() == null ? null : c.causationId().getValue())
                 .addValue("requestedAt", offset(c.requestedAt()))
                 .addValue("createdAt", offset(c.createdAt()))
                 .addValue("reserveDueAt", offset(c.reserveDueAt()))
@@ -154,6 +154,7 @@ public class CheckoutPersistenceAdapter implements CheckoutRepository {
     }
 
     private Checkout map(ResultSet rs) throws SQLException {
+        UUID causationId = rs.getObject("causation_id", UUID.class);
         return new Checkout(
                 CheckoutId.of(rs.getObject("id", UUID.class)),
                 CustomerId.of(rs.getObject("customer_id", UUID.class)),
@@ -162,7 +163,7 @@ public class CheckoutPersistenceAdapter implements CheckoutRepository {
                 CheckoutStatus.valueOf(rs.getString("status")),
                 rs.getString("content_hash"),
                 values.readReasons(rs.getString("reasons")),
-                EventId.of(rs.getObject("causation_id", UUID.class)),
+                causationId == null ? null : EventId.of(causationId),
                 instant(rs.getObject("requested_at", OffsetDateTime.class)),
                 instant(rs.getObject("created_at", OffsetDateTime.class)),
                 instant(rs.getObject("reserve_due_at", OffsetDateTime.class)),
