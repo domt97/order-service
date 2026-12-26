@@ -41,7 +41,7 @@ class PlaceCheckoutMapping {
                         .map(s -> s == null ? null : new PlaceCheckoutCmd.Store(uuid(s.merchantId()), uuid(s.storeId()),
                                 uuid(s.quoteId()), s.lines() == null ? null : s.lines().stream()
                                 .map(l -> l == null ? null : new PlaceCheckoutCmd.Line(uuid(l.lineId()),
-                                        uuid(l.productId()), l.sku(), wholeInt(l.quantity())))
+                                        uuid(l.productId()), l.sku(), wholeInt(l.quantity()), l.note()))
                                 .toList()))
                         .toList())
                 .build();

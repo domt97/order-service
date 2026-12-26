@@ -37,7 +37,7 @@ final class StoreOrderFixtures {
                 new DeliverySnapshot("Nguyen Van A", "0901234567", "1 Le Loi", null, "Ben Nghe", "1", "Ho Chi Minh",
                         null, "VN"),
                 List.of(OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", null, 1,
-                        new BigDecimal("10000"), "VND", 0)), NOW.minusSeconds(600));
+                        new BigDecimal("10000"), "VND", 0, null)), NOW.minusSeconds(600));
         Acceptance acceptance = new Acceptance(false, preparationMinutes, DUE, null, null, null, reason);
         return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
                 o.localDate(), 1, "HCM01-261126-001", status, stock, null, null,

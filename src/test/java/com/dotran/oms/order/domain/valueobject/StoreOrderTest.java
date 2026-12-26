@@ -32,7 +32,7 @@ class StoreOrderTest {
 
     private static Order order(UUID store, CheckoutId checkout, CustomerId customer) {
         OrderLine line = OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", "M", 1,
-                new BigDecimal("1000"), "VND", 0);
+                new BigDecimal("1000"), "VND", 0, null);
         return Order.pending(checkout, customer, MerchantId.of(UUID.randomUUID()),
                 StoreId.of(store), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(),
                 new DeliverySnapshot("n", "p", "l", null, null, null, "c", null, "VN"), List.of(line), Instant.now());

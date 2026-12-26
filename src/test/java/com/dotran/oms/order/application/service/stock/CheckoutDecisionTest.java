@@ -36,7 +36,7 @@ class CheckoutDecisionTest {
                 StoreId.of(STORE), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(),
                 new DeliverySnapshot("n", "p", "l", null, null, null, "c", null, "VN"),
                 List.of(OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", null, 1,
-                        BigDecimal.ONE, "VND", 0)), Instant.EPOCH);
+                        BigDecimal.ONE, "VND", 0, null)), Instant.EPOCH);
         return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
                 o.localDate(), null, null, o.status(), state, rejection, null,
                 state.requiresDueTime() ? Instant.EPOCH : null, 0, null, null, o.currency(), o.itemsTotal(),

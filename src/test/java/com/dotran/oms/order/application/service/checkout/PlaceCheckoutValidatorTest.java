@@ -100,13 +100,13 @@ class PlaceCheckoutValidatorTest {
                 .containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
         for (int quantity : new int[]{0, 100}) {
             assertThat(validate(withLines(new PlaceCheckoutCmd.Line(UUID.randomUUID(), Checkouts.PRODUCT, "A",
-                    quantity)))).containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
+                    quantity, null)))).containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
         }
-        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(UUID.randomUUID(), Checkouts.PRODUCT, "A", 99))))
+        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(UUID.randomUUID(), Checkouts.PRODUCT, "A", 99, null))))
                 .isEmpty();
-        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(null, Checkouts.PRODUCT, "A", 1))))
+        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(null, Checkouts.PRODUCT, "A", 1, null))))
                 .containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
-        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(UUID.randomUUID(), null, "A", 1))))
+        assertThat(validate(withLines(new PlaceCheckoutCmd.Line(UUID.randomUUID(), null, "A", 1, null))))
                 .containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
     }
 
@@ -145,7 +145,7 @@ class PlaceCheckoutValidatorTest {
     private static final String EMOJI = "\uD83D\uDE00";
 
     private static PlaceCheckoutCmd.Line lineWithId(UUID lineId, String sku) {
-        return new PlaceCheckoutCmd.Line(lineId, Checkouts.PRODUCT, sku, 1);
+        return new PlaceCheckoutCmd.Line(lineId, Checkouts.PRODUCT, sku, 1, null);
     }
 
     private List<RejectionReason> withStores(PlaceCheckoutCmd.Store... stores) {
@@ -281,5 +281,28 @@ class PlaceCheckoutValidatorTest {
                 RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "B"));
         assertThat(Collections.frequency(validate(cmd), RejectionReason.checkout(RejectionCode.INVALID_REQUEST)))
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("note (BR-CRT-09): absent, or 1 to 100 code points as written, is fine")
+    void noteAccepted() {
+        for (String note : new String[]{null, "x", " call first ", "a\nb", "a".repeat(100), EMOJI.repeat(100), "\u00A0"}) {
+            assertThat(validate(withLines(line("A", note)))).as(note).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("note: blank, over 100 code points, NUL or a lone surrogate → INVALID_REQUEST on its line, no text of it")
+    void noteRefused() {
+        for (String note : new String[]{"", " ", "\t\u2028", "\u3000", "a".repeat(101), EMOJI.repeat(101), "secret\u0000",
+                "secret\uD800", "\uDC00"}) {
+            List<RejectionReason> reasons = validate(withLines(line("A", note), line("B", "fine")));
+            assertThat(reasons).as(note)
+                    .containsExactly(RejectionReason.line(RejectionCode.INVALID_REQUEST, STORE, "A"));
+            assertThat(reasons.toString()).doesNotContain("secret");
+        }
+        // The SKU is reported first: a line without a usable one has only the store's reason.
+        assertThat(validate(withLines(line(" ", ""))))
+                .containsExactly(RejectionReason.store(RejectionCode.INVALID_REQUEST, STORE));
     }
 }

@@ -14,7 +14,7 @@ public class StoreOrderRestMapper {
                 v.acceptDueAt(), v.acceptedAt(), v.promisedReadyAt(),
                 v.rejectReason() == null ? null : v.rejectReason().name(), v.currency(), v.itemsTotal(),
                 v.deliveryFee(), v.lines().stream().map(l -> new StoreOrderResponse.Line(l.sku(), l.productName(),
-                        l.skuName(), l.quantity(), l.unitPrice(), l.lineTotal())).toList());
+                        l.skuName(), l.quantity(), l.unitPrice(), l.lineTotal(), l.note())).toList());
     }
 
     public StoreOrderPageResponse toResponse(StoreOrderPage page) {

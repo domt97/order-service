@@ -101,12 +101,13 @@ class CoreProfileConfigTest {
     }
 
     @Test
-    @DisplayName("the loggers that would print the service token stay at INFO, whatever the root level")
+    @DisplayName("the loggers that would print the service token, a delivery address or a note stay at INFO, whatever the root level")
     void secretLoggersPinned() {
         runner.withPropertyValues("logging.level.root=DEBUG").run(context -> {
             Environment env = context.getEnvironment();
             for (String logger : new String[]{"sun.net.www.protocol.http.HttpURLConnection",
-                    "org.springframework.web.client"}) {
+                    "org.springframework.web.client", "org.springframework.kafka", "org.apache.kafka",
+                    "org.springframework.messaging", "org.springframework.jdbc.core", "org.postgresql"}) {
                 assertThat(env.getProperty("logging.level[" + logger + "]")).as(logger).isEqualTo("INFO");
             }
         });

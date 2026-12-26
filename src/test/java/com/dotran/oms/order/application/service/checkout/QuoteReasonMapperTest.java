@@ -123,10 +123,11 @@ class QuoteReasonMapperTest {
     }
 
     @Test
-    @DisplayName("no local day → STORE_CLOSED; a store code outside [A-Z0-9]{1,20} → STORE_UNAVAILABLE (D4)")
+    @DisplayName("no local day → STORE_CLOSED; a store code outside [A-Z0-9_]{1,20} → STORE_UNAVAILABLE (D4)")
     void dayAndCode() {
         assertThat(codes(quote("VND", "HCM01", null, priced("VND", "1", "Tee"))))
                 .containsExactly(RejectionCode.STORE_CLOSED);
+        assertThat(codes(quote("VND", "HN_Q1", java.time.LocalDate.of(2026, 11, 16), priced("VND", "1", "Tee")))).isEmpty();
         assertThat(codes(quote("VND", "q-1", java.time.LocalDate.of(2026, 11, 16), priced("VND", "1", "Tee"))))
                 .containsExactly(RejectionCode.STORE_UNAVAILABLE);
         assertThat(codes(quote("VND", null, java.time.LocalDate.of(2026, 11, 16), priced("VND", "1", "Tee"))))

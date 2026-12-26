@@ -24,6 +24,8 @@ import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+import org.springframework.kafka.support.LoggingProducerListener;
+import org.springframework.kafka.support.ProducerListener;
 import org.springframework.util.backoff.BackOff;
 import org.springframework.util.backoff.ExponentialBackOff;
 
@@ -59,6 +61,17 @@ public class KafkaErrorHandlingConfig {
                 // partition -1: let Kafka pick one, the DLT may have fewer partitions than the source topic
                 (record, exception) -> new TopicPartition(record.topic() + DLT_SUFFIX, -1));
         return errorHandler(deadLetter, backOff(), mdcPropagation, memberMetrics);
+    }
+
+    /**
+     * Replaces Boot's default, which logs the first 100 characters of a record whose send fails, at ERROR: the only
+     * records sent here are dead letters, and a PlaceCheckout holds personal data (BR-ORD-15, BR-CRT-09).
+     */
+    @Bean
+    public ProducerListener<Object, Object> kafkaProducerListener() {
+        LoggingProducerListener<Object, Object> listener = new LoggingProducerListener<>();
+        listener.setIncludeContents(false);
+        return listener;
     }
 
     static DefaultErrorHandler errorHandler(ConsumerRecordRecoverer deadLetter, ExponentialBackOffWithMaxRetries backOff,

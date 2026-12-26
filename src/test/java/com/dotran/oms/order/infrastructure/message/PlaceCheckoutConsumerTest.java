@@ -6,6 +6,7 @@ import com.dotran.oms.core.message.OutboxPayloadDecoder;
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
 import com.dotran.oms.order.application.usecase.checkout.PlaceCheckoutUseCase;
 import com.dotran.oms.order.infrastructure.config.MessagingConfigTestAccess;
+import com.dotran.oms.order.infrastructure.message.dto.PlaceCheckoutMessage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -140,5 +141,33 @@ class PlaceCheckoutConsumerTest {
         assertThatThrownBy(() -> consumer.consume(record("{not json"))).isInstanceOf(JsonProcessingException.class);
         consumer.consume(record(null));
         verify(useCase, never()).place(any());
+    }
+
+    @Test
+    @DisplayName("note: passed on exactly as sent (not trimmed); absent or JSON null → null")
+    void note() throws Exception {
+        consumer.consume(record(MESSAGE.replace("\"quantity\":2", "\"quantity\":2,\"note\":\" no ice \\n\"")));
+        consumer.consume(record(MESSAGE));
+        consumer.consume(record(MESSAGE.replace("\"quantity\":2", "\"quantity\":2,\"note\":null")));
+        ArgumentCaptor<PlaceCheckoutCmd> cmd = ArgumentCaptor.forClass(PlaceCheckoutCmd.class);
+        verify(useCase, org.mockito.Mockito.times(3)).place(cmd.capture());
+        assertThat(cmd.getAllValues()).extracting(c -> c.stores().get(0).lines().get(0).note())
+                .containsExactly(" no ice \n", null, null);
+    }
+
+    @Test
+    @DisplayName("neither the message nor the command prints the delivery data or a note")
+    void redactedText() throws Exception {
+        String value = MESSAGE.replace("\"quantity\":2", "\"quantity\":2,\"note\":\"call my sister\"");
+        PlaceCheckoutMessage message = new ObjectMapper().readValue(value, PlaceCheckoutMessage.class);
+        PlaceCheckoutCmd cmd = PlaceCheckoutMapping.toCmd(message);
+        for (Object printed : new Object[]{message, cmd, message.delivery().address(), cmd.delivery().address()}) {
+            assertThat(printed.toString()).contains("[redacted]")
+                    .doesNotContain("Le Loi", "Ho Chi Minh", "Nguyen", "0901234567", "sister");
+        }
+        assertThat(message.toString()).contains("sku=TS-M", "note=[redacted]");
+        assertThat(cmd.toString()).contains("sku=TS-M", "note=[redacted]");
+        assertThat(PlaceCheckoutMapping.toCmd(new ObjectMapper().readValue(MESSAGE, PlaceCheckoutMessage.class)))
+                .asString().contains("note=null");
     }
 }

@@ -188,10 +188,18 @@ logging:
     correlation: "[%X] "
   level:
     root: INFO
-    # Never lower these two, whatever the root level is: the JDK's HttpURLConnection logs request headers at FINE, and
-    # the order-quote call carries a service token.
+    # Never lower any of these, whatever the root level is.
+    # The JDK's HttpURLConnection logs request headers at FINE, and the order-quote call carries a service token.
     "[sun.net.www.protocol.http.HttpURLConnection]": INFO
     "[org.springframework.web.client]": INFO
+    # A PlaceCheckout holds the delivery data and the shopper's notes (BR-ORD-15, BR-CRT-09). Below INFO KafkaTemplate
+    # and the Kafka client print records, spring-messaging prints the listener's arguments (the whole record),
+    # JdbcTemplate and the Postgres driver print bind values.
+    "[org.springframework.kafka]": INFO
+    "[org.apache.kafka]": INFO
+    "[org.springframework.messaging]": INFO
+    "[org.springframework.jdbc.core]": INFO
+    "[org.postgresql]": INFO
     org:
       hibernate:
         SQL: OFF

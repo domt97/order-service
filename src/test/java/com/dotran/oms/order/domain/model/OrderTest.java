@@ -30,7 +30,7 @@ class OrderTest {
 
     private static OrderLine line(String price, int qty) {
         return OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "SKU-" + price, "P", null, qty,
-                new BigDecimal(price), "VND", 0);
+                new BigDecimal(price), "VND", 0, null);
     }
 
     @Test

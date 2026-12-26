@@ -1,8 +1,10 @@
 package com.dotran.oms.order.infrastructure.persistence;
 
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
+import com.dotran.oms.order.application.config.CheckoutProperties;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
 import com.dotran.oms.order.application.event.OutboxMessage;
+import com.dotran.oms.order.application.service.checkout.PlaceCheckoutValidator;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
@@ -13,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 
 import static com.dotran.oms.order.support.Checkouts.NOW;
@@ -108,5 +111,35 @@ class CheckoutRejectedContractTest {
                 assertThat(ContractSchemas.validate("PlaceCheckout", sampleWith(f, ""))).as(f).isEmpty();
             }
         }
+    }
+
+    @Test
+    @DisplayName("PlaceCheckout note: the schema and the validator accept and refuse the same notes")
+    void placeCheckoutNote() throws Exception {
+        String emoji = "\uD83D\uDE00";
+        for (String note : new String[]{"x", " no ice ", "a\nb", "a".repeat(100), emoji.repeat(100), "\u00A0"}) {
+            assertThat(ContractSchemas.validate("PlaceCheckout", sampleWithNote(note))).as(note).isEmpty();
+            assertThat(validatorAccepts(note)).as(note).isTrue();
+        }
+        for (String note : new String[]{"", " ", "\u3000", "\u001F", "\t\u2028", "a".repeat(101), emoji.repeat(101),
+                "a\u0000b"}) {
+            assertThat(ContractSchemas.validate("PlaceCheckout", sampleWithNote(note))).as(note).isNotEmpty();
+            assertThat(validatorAccepts(note)).as(note).isFalse();
+        }
+        // The schema's words, not its pattern, refuse a lone surrogate: only the validator can.
+        assertThat(validatorAccepts("a\uD800")).isFalse();
+    }
+
+    private static boolean validatorAccepts(String note) {
+        return new PlaceCheckoutValidator(new CheckoutProperties(Duration.ofMinutes(10), Duration.ofSeconds(30),
+                Duration.ofSeconds(20))).validate(Checkouts.valid().stores(List.of(Checkouts.store(Checkouts.STORE,
+                Checkouts.line("TS-M", note)))).build(), Checkouts.NOW).isEmpty();
+    }
+
+    private JsonNode sampleWithNote(String note) throws Exception {
+        JsonNode node = mapper.readTree(
+                com.dotran.oms.order.infrastructure.message.PlaceCheckoutConsumerTestAccess.sample());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) node.at("/stores/0/lines/0")).put("note", note);
+        return node;
     }
 }

@@ -23,8 +23,9 @@ import java.util.stream.Collectors;
 
 /**
  * Builds the orders of a checkout that passed every check: one per store (BR-ORD-01), each line snapshotted from the
- * store's quote (BR-ORD-03), totals rounded to the currency (BR-ORD-04), the delivery data copied (BR-ORD-15) and the
- * store's local day kept (D8), with the store's auto-accept and preparation time (decision Q-D). Only called after
+ * store's quote (BR-ORD-03) with the shopper's note (BR-CRT-09), totals rounded to the currency (BR-ORD-04), the
+ * delivery data copied (BR-ORD-15) and the store's local day kept (D8), with the store's auto-accept and preparation
+ * time (decision Q-D). Only called after
  * {@link QuoteReasonMapper} found no reason, so every SKU is in its quote with a price and a name, the currency has
  * minor units and the local day is known.
  */
@@ -51,7 +52,7 @@ public class PlacementPlanner {
         var lines = store.lines().stream().map(line -> {
             OrderQuote.SkuQuote sku = bySku.get(line.sku());
             return OrderLine.snapshot(line.lineId(), ProductId.of(line.productId()), line.sku(), sku.productName(),
-                    sku.skuName(), line.quantity(), sku.price(), quote.storeCurrency(), minorUnits);
+                    sku.skuName(), line.quantity(), sku.price(), quote.storeCurrency(), minorUnits, line.note());
         }).toList();
         Order order = Order.pending(checkout.id(), cmd.customerId(), MerchantId.of(store.merchantId()),
                 StoreId.of(store.storeId()), quote.storeCode(), quote.localDate(), quote.storeCurrency(),

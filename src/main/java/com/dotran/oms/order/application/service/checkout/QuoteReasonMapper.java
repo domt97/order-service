@@ -62,8 +62,8 @@ public class QuoteReasonMapper {
             reasons.add(RejectionReason.store(RejectionCode.STORE_CLOSED, storeId));
         }
         if (!OrderNumber.validStoreCode(quote.storeCode())) {
-            // D4: BR-STO-01 is not enforced by stores-service yet; ids only in the log.
-            log.error("Store code not [A-Z0-9]{1,20}: merchantId={} storeId={}; STORE_UNAVAILABLE",
+            // D4: stores-service enforces BR-STO-01 on write, so this is a broken row there; ids only in the log.
+            log.error("Store code not [A-Z0-9_]{1,20}: merchantId={} storeId={}; STORE_UNAVAILABLE",
                     store.merchantId(), storeId);
             reasons.add(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, storeId));
         }
