@@ -1,7 +1,9 @@
 package com.dotran.oms.order.application.event;
 
+import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -22,6 +24,16 @@ public record CheckoutRejectedEvent(UUID eventId, String eventType, Instant occu
 
     public record Reason(@JsonInclude(JsonInclude.Include.NON_NULL) UUID storeId,
                          @JsonInclude(JsonInclude.Include.NON_NULL) String sku,
-                         String code) {
+                         String code,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Fee deliveryFee) {
+
+        public static Reason of(RejectionReason r) {
+            return new Reason(r.storeId(), r.sku(), r.code().name(), r.deliveryFee() == null ? null
+                    : new Fee(r.deliveryFee().amount(), r.deliveryFee().currency()));
+        }
+    }
+
+    /** The store's current fee, only for {@code DELIVERY_FEE_CHANGED} (BR-PRC-03). */
+    public record Fee(BigDecimal amount, String currency) {
     }
 }

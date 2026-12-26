@@ -12,6 +12,7 @@ public class CheckoutOutcomeRestMapper {
                 o.orders().stream().map(p -> new CheckoutOutcomeResponse.PlacedOrder(p.orderId(), p.merchantId(),
                         p.storeId(), p.orderNumber())).toList(),
                 o.reasons().stream().map(r -> new CheckoutOutcomeResponse.Reason(r.storeId(), r.sku(),
-                        r.code().name())).toList());
+                        r.code().name(), r.deliveryFee() == null ? null : new CheckoutOutcomeResponse.Fee(
+                                r.deliveryFee().amount(), r.deliveryFee().currency()))).toList());
     }
 }

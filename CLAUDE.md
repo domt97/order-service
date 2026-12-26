@@ -13,17 +13,17 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
-cancel, delivery quotes, cart-service's checkout, customer identity (open question 58)), checks every store
-with stores-service's internal `order-quote`, and answers a failing checkout with `CheckoutRejected` through
+cancel, cart-service's checkout, customer identity (open question 58)), checks every store
+with stores-service's internal `order-quote` and its delivery fee with the partner, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
-checkout, one order per store (lines, delivery snapshot), one `ReserveStock` per order and one daily slot per store, in
+checkout, one order per store (lines, delivery snapshot and fee, the store's name), one `ReserveStock` per order and one daily slot per store, in
 one transaction. Inventory's five replies (listeners **on by default**, `app.kafka.stock-replies.enabled`, so a started
 saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
 staff accept or reject it over REST, and a job rejects it after the 5-minute window. Four jobs: reserve timeout, the
 re-send of open Confirm/Release, the accept deadline, the delivery quote purge. Customers ask for the delivery fee per store before the checkout
 (**off by default**, `app.delivery-quotes.enabled`). cart-service ends its wait for an unanswered checkout with the
-internal `by-key/expire` (*Checkout expiry*). Planned: cancel, the fee check at placement (an order's delivery fee stays null until then, D2), booking
+internal `by-key/expire` (*Checkout expiry*). Planned: cancel, booking
 the delivery with the partner, COD reconciliation.
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
 `MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); `StoreAccessGuard` reads it
@@ -32,12 +32,14 @@ Postgres DB `orders`, schema `orders` (`order` is a reserved word): `outbox_even
 V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), the acceptance columns and indexes of
 `orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
 `order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09), `checkouts.content_hash` and `causation_id`
-nullable for EXPIRED only (V9, `ck_checkouts_content`), `delivery_quotes` (V10). Port
+nullable for EXPIRED only (V9, `ck_checkouts_content`), `delivery_quotes` (V10), `orders.store_name` and the CHECK
+on its fee (V11; both are null on older orders). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
 Order of steps, every copy of a command answered the same way (BR-ORD-05):
-1. the key's stored row for this customer (`checkouts`, unique `(cart_id, cart_version)`): same content hash → its
+1. in one short read (`CheckoutTransactions.lookup`, 5 s) the key's stored row for this customer (`checkouts`, unique `(cart_id, cart_version)`) and, when there
+   is none, the customer's quotes among the command's `quoteId`s (not validated yet: a malformed `stores` gives fewer ids, never an exception). Same content hash → its
    outcome again (new eventId, same reasons and `checkoutId`); other hash → `CONTENT_MISMATCH` (reply only, no
    `checkoutId`, no row written or changed). An `EXPIRED` row answers `EXPIRED` whatever the content: it never saw one;
 2. contract rules (`PlaceCheckoutValidator`) → `INVALID_REQUEST`. Lengths count Unicode code points (as JSON Schema
@@ -56,7 +58,11 @@ Order of steps, every copy of a command answered the same way (BR-ORD-05):
    `CURRENCY_MISMATCH`; 404/400 → `INVALID_REQUEST` (404 logged at ERROR); 5xx, other 4xx, timeout, unreadable →
    `STORE_UNAVAILABLE`). What placement cannot snapshot is refused here too: no `localDate` → `STORE_CLOSED`; a store
    code not `[A-Z0-9_]{1,20}` (D4, logged at ERROR), a null or negative price or a null product name (Q1) →
-   `STORE_UNAVAILABLE`; a currency with no usable minor units (D7) → `CURRENCY_MISMATCH`;
+   `STORE_UNAVAILABLE`; a currency with no usable minor units (D7) → `CURRENCY_MISMATCH`.
+   For each store with an answer and a usable currency, `DeliveryFeeCheck` asks the partner again with the real address, within the same budget (less than
+   100 ms left → `STORE_UNAVAILABLE`): no fee, or one in another currency → `DELIVERY_UNAVAILABLE`; not the fee this customer was shown for this merchant and
+   store in the last 24 h before `requestedAt` (`valid-for`), or an unknown quote → `DELIVERY_FEE_CHANGED` with the current fee (BR-PRC-03), also when it is
+   lower. It is reported with the store's other reasons. What the command says is never taken as a fee;
 5. any reason → `CheckoutTransactions.storeOutcome`: `INSERT … ON CONFLICT DO NOTHING` + the reply, one transaction
    (lock 2 s, statement 3 s, transaction 5 s); 0 rows → re-read and back to step 1.
 6. no reason → `CheckoutTransactions.place` (transaction 10 s): the PENDING checkout (`reserve_due_at` = now + 150 s),
@@ -69,7 +75,7 @@ Reasons are distinct and sorted (store, SKU, code).
 ### Delivery quotes (`QuoteDeliveryService`, BR-PRC-03, ADR 0007)
 `POST /v1/order/me/delivery-quotes` with `{address, stores[{merchantId, storeId}]}` (1–10 stores, each once; the address limits of
 BR-ORD-15 in `AddressRules`, shared with the checkout). The customer is the token's `sub` (`@CurrentCustomer`, always the first parameter). Off by default.
-- **Answers, in this order:** 415 `UNSUPPORTED_MEDIA_TYPE` (`JsonBodyFilter`; without any content type 415 with no code, after 401 and 403); 401; 403 (a `sub` that is no UUID); 400 `VALIDATION_FAILED` (names fields, never values); 503 `CHECKOUT_NOT_OPEN` (switched off);
+- **Answers, in this order:** 415 `UNSUPPORTED_MEDIA_TYPE`, 413 (`JsonBodyFilter`; without any content type 415 with no code, after 401 and 403); 401; 403 (a `sub` that is no UUID); 400 `VALIDATION_FAILED` (names fields, never values); 503 `CHECKOUT_NOT_OPEN` (switched off);
   503 `DELIVERY_QUOTES_BUSY` + `Retry-After`; 200 `{quotes[]}` in the order asked, `{storeId, quoteId, fee, currency}` or `{storeId, code}`:
   `DELIVERY_UNAVAILABLE` (final: not this merchant's store, no fee in its currency, no delivery there) or `STORE_UNAVAILABLE` (stores-service did not
   answer in time: ask again). 503 `ORDER_BUSY` when the write hits a lock or timeout.
@@ -80,10 +86,10 @@ BR-ORD-15 in `AddressRules`, shared with the checkout). The customer is the toke
   every hour, in batches; whether a quote is valid never depends on it.
 - **Two limits per instance:** 1 `order-quote` call at a time (`permits`; stores-service takes 2 per instance, shared with placements) and 10 requests in
   progress (`max-in-progress`, held until the write is done), so quotes at work cannot take the threads of the stores' accept and reject.
-  Reading the body comes before both limits and has no size limit here (oms-gateway: 1 MB).
+  Reading the body comes before both limits; `JsonBodyFilter` stops it at 16 KB (413 `PAYLOAD_TOO_LARGE`, every path).
 - **Partner:** the mock (`MockDeliveryPartnerClient`, 25,000 VND flat, `application-mock-delivery.yaml`) exists only with the profile `mock-delivery`. Without it nothing
   has a fee, and the service **does not start** with the delivery quotes or the PlaceCheckout listener switched on (`DeliveryPartnerConfig`).
-- A placement does not check the fee yet and orders carry none (`delivery_fee_*` stay NULL).
+- **At placement** the fee is asked again and must be the shown one (*Checkout intake*, step 4). The order keeps it (`delivery_fee_*`); `items_total` stays without it.
 
 ### Checkout expiry (`ExpireCheckoutService`, ADR 0007)
 `POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire` with `{cartId, cartVersion}`, only for client
@@ -224,7 +230,8 @@ Micrometer, prefix `order.saga.` (the access projection: `order.access.projectio
 9068). Tags never carry an id. Security: `order.security.denied{reason}` (MISSING_TOKEN, INVALID_TOKEN, FORBIDDEN,
 KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token), `order.checkout.expired` (keys newly stored as EXPIRED: they had no stored outcome, so their PlaceCheckout is late, lost, failing or in the DLT: check the consumer lag and `PlaceCheckout.DLT`), `order.delivery.quotes{outcome}` (stores answered: QUOTED, DELIVERY_UNAVAILABLE, STORE_UNAVAILABLE), `order.delivery.quotes.busy` (requests refused), `order.delivery.quote.purged`, `order.delivery.quote.purge.failed` (a purge run ended by a failure). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
 `order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
-`stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate;
+`stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate; most checkouts refused with `checkout.rejected{code=DELIVERY_FEE_CHANGED}` or `DELIVERY_UNAVAILABLE`
+(the quotes are off, or a wrong fee setting; `checkout.rejected` counts refusals at intake and after placement, once per code, not the re-sent answers);
 `job.failure{kind=PERSISTENT}` > 0; `job.failure{kind=TRANSIENT}` ≥ 6 in 5 min; `job.consecutive.aborts` ≥ 3 (a gauge
 reset by a clean run, not a time window: with the database down each aborted run takes ~30 s); any
 `counter.giveback.missed`; a rising `order.delivery.quotes{outcome=STORE_UNAVAILABLE}` or `order.delivery.quotes.busy`; `order.delivery.quote.purge.failed` rising in two runs in a row (old quotes are not deleted); `acceptance.oldest.overdue.seconds` > 60 (the deadline job is stuck or switched off, so
@@ -251,7 +258,7 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
 | | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerCheckoutMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics`, `MicrometerDeliveryQuoteMetrics` |
 | | `infrastructure/security` | `SecurityConfig`, `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
-| | `infrastructure/web` | `JsonBodyFilter` (415 for a body that is not JSON, before the request log) |
+| | `infrastructure/web` | `JsonBodyFilter` (415 for a body that is not JSON, 413 above 16 KB), `AccessLogFilter` (one line per request; oms-core's request log is off) |
 | | `infrastructure/client`, `config` | `StoresOrderQuoteClient`, `ServiceTokenClient`, `MockDeliveryPartnerClient`; `DeliveryPartnerConfig`, `JsonOnlyConfig`, Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
 ## Logging (MDC)
@@ -276,7 +283,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V10`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V11`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -296,7 +303,8 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   access; it does not prove the guard runs: the service tests and `StoreOrderTenancyIT` do),
   `CheckoutExpiryInternalControllerTest` (`by-key/expire` with the committed client list: 401, 403, every 400 without an echo, the
   JSON, 503),
-  `DeliveryQuoteControllerTest` and `DeliveryQuoteLoggingTest` (no address in an answer or, at TRACE, in a log line), `QuoteDeliveryServiceTest`,
+  `DeliveryQuoteControllerTest` and `DeliveryQuoteLoggingTest` (no address in an answer or, at TRACE, in a log line; none from the query string), `JsonBodyFilterTest` (type and size),
+  `DeliveryFeeCheckTest` (which shown fee counts: age, owner, amount), `QuoteDeliveryServiceTest`,
   `DeliveryPartnerConfigTest` (no start without a partner),
   `SecurityConfigPropertiesTest` (the committed `oms.security`: ENFORCE, no open path, and `internal-access`; the integration job is not a
   required check), `ManagementPortRequestMatcherTest`, `StoreAccessGuardTest`. The job services are tested with a moving clock
@@ -314,7 +322,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes; known flake: in a full run the planner sometimes
   picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
   before the EXPLAIN),
-  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9 and V10 CHECKs), `FlywayV5MigrationIT` (V5
+  `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9, V10 and V11 CHECKs), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
   one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
@@ -374,11 +382,11 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
   `note` (`PlaceCheckoutMessage.Line`, `PlaceCheckoutCmd.Line`, `OrderLine`, `StoreOrderView.Line`,
   `StoreOrderResponse.Line`) print `note=[redacted]`. The producer listener bean (`KafkaErrorHandlingConfig`) logs a
   failed DLT send without the record. Neither goes into an event or a command to another service.
-- **A request body with an address must not reach a log** (BR-ORD-15): a content type that is not JSON is refused before oms-core's request log, which
-  prints form parameters (`JsonBodyFilter`, 415 on every path; keep its order before that log), every answer is JSON whatever `Accept` asks (`JsonOnlyConfig`; otherwise the error
+- **A request body with an address must not reach a log** (BR-ORD-15): oms-core's request log, which
+  prints every query and form parameter, is off (`app.logging.http.enabled: false`; `AccessLogFilter` writes method, path, status and time), a content type that is not JSON is refused
+  (`JsonBodyFilter`, 415 on every path), every answer is JSON whatever `Accept` asks (`JsonOnlyConfig`; otherwise the error
   handler itself fails and Spring logs the original exception), a parse error does not quote the body (`include-source-in-location: false`), and the use
-  case checks the address by hand, because Bean Validation prints rejected values at DEBUG. Keep all four, and no `@Valid` on such a body.
-  Not covered: a caller who puts the address in the query string; the request log prints it.
+  case checks the address by hand, because Bean Validation prints rejected values at DEBUG. Keep all five, and no `@Valid` on such a body.
 - **Notes and store codes with `_` need every instance on V8 code** before PlaceCheckout is switched on. Older code ignores
   a note without an error and hashes without it: the note is lost, or a copy of the command is answered
   `CONTENT_MISMATCH`. It also refuses `_` when the last stock reply gives the order its number: the reply ends in the DLT
@@ -386,6 +394,9 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
 - **`by-key/expire` is called only when every instance is on V9 code**: older code cannot read an EXPIRED row (no content hash), so its
   PlaceCheckout for that key fails and ends in the DLT. cart-service's expiry job is switched on after that; a rollback below V9 needs the
   job off first, and no PlaceCheckout still to come for an expired key.
+- **PlaceCheckout and the delivery quotes are switched on only when every instance is on V11 code**: older code places an order without looking at the fee.
+  Switch on in this order: the PlaceCheckout listener, the quotes, cart-service's checkout; off in the reverse order. With the quotes off and the listener on,
+  every checkout without an older quote is refused with `DELIVERY_FEE_CHANGED`. Before a rollback below V11 switch all three off, in that order.
 - **Every connection to the database sets `logServerErrorDetail=false`** (BR-ORD-15): pgjdbc otherwise puts the
   server's `Failing row contains (…)` and a failed batch entry's SQL with its values (name, phone, address) into the
   exception text. It is set on the Hikari pool, and Flyway uses that DataSource. A separate Flyway connection
@@ -393,7 +404,7 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
   `OrderPiiErrorIT` proves it with a positive control. Job logs print `DbFailures.describe` (class names and SQL states
   only), never an exception message.
 - **Poll sizing**: `max.poll.records=1` on PlaceCheckout, `5` on the replies and on MerchantMemberChanged; the worst case
-  per poll is written next to `app.kafka.place-checkout` (275 s), `app.kafka.stock-replies` (285 s) and
+  per poll is written next to `app.kafka.place-checkout` (280 s), `app.kafka.stock-replies` (285 s) and
   `app.kafka.merchant-members` (260 s) in `application.yaml`, all < 300 s. Re-check them when a timeout (`socketTimeout` included), the budget, the
   pool size or the pool wait changes.
 - **`socketTimeout` 15 s ends a transaction whose network is gone** (the pool, `application.yaml`); no other timeout can, because they ask the

@@ -22,7 +22,7 @@ public record StoreOrderResponse(
         String rejectReason,
         String currency,
         BigDecimal itemsTotal,
-        @Schema(description = "Null until delivery quotes exist") BigDecimal deliveryFee,
+        @Schema(description = "What the customer pays for the delivery, on top of itemsTotal; null on an order from before fees were kept") BigDecimal deliveryFee,
         List<Line> lines) {
 
     public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,

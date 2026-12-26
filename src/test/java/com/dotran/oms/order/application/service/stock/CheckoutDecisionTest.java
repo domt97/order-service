@@ -1,5 +1,7 @@
 package com.dotran.oms.order.application.service.stock;
 
+import com.dotran.oms.order.domain.valueobject.Acceptance;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.core.domain.id.MerchantId;
@@ -33,11 +35,12 @@ class CheckoutDecisionTest {
 
     static Order order(StockState state, List<RejectionReason> rejection) {
         Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
-                StoreId.of(STORE), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(),
+                StoreId.of(STORE), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 21), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"),
                 new DeliverySnapshot("n", "p", "l", null, null, null, "c", null, "VN"),
                 List.of(OrderLine.snapshot(UUID.randomUUID(), ProductId.of(UUID.randomUUID()), "TS-M", "Tee", null, 1,
-                        BigDecimal.ONE, "VND", 0, null)), Instant.EPOCH);
-        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+                        BigDecimal.ONE, "VND", 0, null)), Acceptance.manual(), Instant.EPOCH);
+        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(), o.storeName(),
                 o.localDate(), null, null, o.status(), state, rejection, null,
                 state.requiresDueTime() ? Instant.EPOCH : null, 0, null, null, o.currency(), o.itemsTotal(),
                 o.deliveryQuoteId(), null, null, o.delivery(), o.lines(), null, null, o.acceptance(), o.createdAt(),

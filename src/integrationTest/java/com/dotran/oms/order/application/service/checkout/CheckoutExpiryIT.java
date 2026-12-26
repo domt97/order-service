@@ -145,12 +145,18 @@ class CheckoutExpiryIT extends PostgresIT {
         return command(sku, 3);
     }
 
+    /** Its store and delivery quote are new; the quote was shown to the customer with the stub partner's fee. */
     private PlaceCheckoutCmd command(String sku, long cartVersion) {
+        UUID merchant = UUID.randomUUID();
+        UUID store = UUID.randomUUID();
+        UUID quote = UUID.randomUUID();
+        jdbc.update("INSERT INTO delivery_quotes (id, customer_id, merchant_id, store_id, fee, currency, quoted_at) "
+                + "VALUES (?, ?, ?, ?, 25000, 'VND', now())", quote, customer, merchant, store);
         return PlaceCheckoutCmd.builder().eventId(EventId.of(UUID.randomUUID())).occurredAt(Instant.now())
                 .customerId(CustomerId.of(customer)).cartId(CartId.of(cart)).cartVersion(cartVersion).requestedAt(Instant.now())
                 .delivery(new PlaceCheckoutCmd.Delivery(new PlaceCheckoutCmd.Address("1 Le Loi", null, "Ben Nghe", "1",
                         "Ho Chi Minh", "VN", null), "Nguyen Van A", "0901234567"))
-                .stores(List.of(new PlaceCheckoutCmd.Store(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                .stores(List.of(new PlaceCheckoutCmd.Store(merchant, store, quote,
                         List.of(new PlaceCheckoutCmd.Line(UUID.randomUUID(), PRODUCT, sku, 1, null)))))
                 .build();
     }

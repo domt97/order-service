@@ -13,6 +13,7 @@ import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.service.checkout.PlaceCheckoutService;
 import com.dotran.oms.order.application.service.checkout.PlaceCheckoutValidator;
 import com.dotran.oms.order.application.service.checkout.PlacementPlanner;
+import com.dotran.oms.order.application.service.checkout.DeliveryFeeCheck;
 import com.dotran.oms.order.application.service.checkout.QuoteReasonMapper;
 import com.dotran.oms.order.infrastructure.config.MessagingConfig;
 import com.dotran.oms.order.infrastructure.message.PlaceCheckoutConsumer;
@@ -184,7 +185,7 @@ public abstract class PostgresIT {
     @EnableConfigurationProperties({CheckoutProperties.class, StockSagaProperties.class, AcceptanceProperties.class,
             com.dotran.oms.order.application.config.DeliveryQuoteProperties.class})
     @Import({CheckoutTransactions.class, PlaceCheckoutService.class, PlaceCheckoutValidator.class,
-            QuoteReasonMapper.class, PlacementPlanner.class, CheckoutReplyFactory.class, StockCommandFactory.class,
+            QuoteReasonMapper.class, DeliveryFeeCheck.class, PlacementPlanner.class, CheckoutReplyFactory.class, StockCommandFactory.class,
             PlaceCheckoutConsumer.class, MessagingConfig.class, MdcProperties.class, MdcPropagation.class,
             com.dotran.oms.order.application.service.stock.StockSagaTransactions.class,
             com.dotran.oms.order.application.service.stock.StockReplyService.class,

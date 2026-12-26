@@ -1,23 +1,29 @@
 package com.dotran.oms.order.application.service.checkout;
 
 import com.dotran.oms.core.domain.id.EventId;
+import com.dotran.oms.order.application.client.DeliveryPartnerClient;
 import com.dotran.oms.order.application.client.OrderQuoteClient;
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
 import com.dotran.oms.order.application.config.CheckoutProperties;
+import com.dotran.oms.order.application.config.DeliveryQuoteProperties;
 import com.dotran.oms.order.application.config.StockSagaProperties;
-import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.PlaceResult;
-import com.dotran.oms.order.domain.valueobject.PlacementPlan;
 import com.dotran.oms.order.application.dto.quote.OrderQuote;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
 import com.dotran.oms.order.application.event.CheckoutRejectedEvent;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
 import com.dotran.oms.order.application.event.OutboxMessage;
+import com.dotran.oms.order.application.metrics.SagaMetrics;
 import com.dotran.oms.order.application.repository.CheckoutRepository;
+import com.dotran.oms.order.application.repository.DeliveryQuoteRepository.ShownQuote;
+import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.Lookup;
+import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.PlaceResult;
 import com.dotran.oms.order.application.usecase.checkout.PlaceCheckoutUseCase.PlaceCheckoutOutcome;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.CheckoutStatus;
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.model.Checkout;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
+import com.dotran.oms.order.domain.valueobject.PlacementPlan;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import com.dotran.oms.order.support.Checkouts;
 import com.dotran.oms.order.support.MutableClock;
@@ -25,14 +31,24 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.dotran.oms.order.support.Checkouts.NOW;
 import static com.dotran.oms.order.support.Checkouts.PRODUCT;
@@ -42,10 +58,15 @@ import static com.dotran.oms.order.support.Checkouts.store;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -55,6 +76,14 @@ class PlaceCheckoutServiceTest {
     @Mock private CheckoutRepository checkoutRepository;
     @Mock private CheckoutTransactions transactions;
     @Mock private OrderQuoteClient orderQuoteClient;
+    @Mock private DeliveryPartnerClient partner;
+    @Mock private SagaMetrics metrics;
+
+    private static final DeliveryFee FEE = new DeliveryFee(new BigDecimal("25000"), "VND");
+    private static final UUID QUOTE = store(STORE).quoteId();
+    /** What delivery_quotes holds for the customer: by default the partner's fee, shown a minute ago. */
+    private List<ShownQuote> shown = List.of(new ShownQuote(QUOTE, Checkouts.MERCHANT, STORE, FEE, NOW.minusSeconds(60)));
+    private Set<UUID> askedQuotes;
 
     private final MutableClock clock = new MutableClock(NOW);
     private PlaceCheckoutService service;
@@ -64,8 +93,17 @@ class PlaceCheckoutServiceTest {
         CheckoutProperties properties = new CheckoutProperties(Duration.ofMinutes(10), Duration.ofSeconds(30),
                 Duration.ofSeconds(20));
         service = new PlaceCheckoutService(checkoutRepository, transactions, new PlaceCheckoutValidator(properties),
-                new QuoteReasonMapper(), orderQuoteClient, new CheckoutReplyFactory(), new PlacementPlanner(),
-                properties, StockSagaProperties.defaults(), clock, clock::advance);
+                new QuoteReasonMapper(), feeCheck(), orderQuoteClient, new CheckoutReplyFactory(), new PlacementPlanner(),
+                metrics, properties, StockSagaProperties.defaults(), clock, clock::advance);
+        lenient().when(transactions.lookup(any(), anyLong(), any(), any())).thenAnswer(i -> {
+            askedQuotes = i.getArgument(3);
+            return new Lookup(checkoutRepository.findByKey(i.getArgument(0), i.getArgument(1), i.getArgument(2)), shown);
+        });
+        lenient().when(partner.quote(any(), any(), any(), any())).thenReturn(new DeliveryPartnerClient.Fee(FEE));
+    }
+
+    private DeliveryFeeCheck feeCheck() {
+        return new DeliveryFeeCheck(partner, new DeliveryQuoteProperties(null, null, null, null, null, null));
     }
 
     private static QuoteResult closedStore() {
@@ -148,6 +186,7 @@ class PlaceCheckoutServiceTest {
         UUID other = UUID.fromString("00000000-0000-0000-0000-00000000b002");
         PlaceCheckoutCmd cmd = Checkouts.valid().stores(List.of(store(STORE, line("TS-M")), store(other, line("TS-M"))))
                 .build();
+        shown = List.of(shown.get(0), new ShownQuote(QUOTE, Checkouts.MERCHANT, other, FEE, NOW));
         when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
         when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(openStore());
         when(transactions.place(any(), any())).thenThrow(new DailyCapReached(List.of(other)));
@@ -363,7 +402,7 @@ class PlaceCheckoutServiceTest {
     }
 
     @Test
-    @DisplayName("budget used up after the first store: the others are STORE_UNAVAILABLE without a call")
+    @DisplayName("budget used up by the first store's quote: its fee is not asked and the others are not called; all STORE_UNAVAILABLE")
     void budget() {
         UUID secondStore = UUID.fromString("00000000-0000-0000-0000-00000000b002");
         PlaceCheckoutCmd cmd = Checkouts.valid().stores(List.of(store(STORE, line("TS-M")), store(secondStore,
@@ -379,7 +418,9 @@ class PlaceCheckoutServiceTest {
         ArgumentCaptor<Checkout> row = ArgumentCaptor.forClass(Checkout.class);
         verify(transactions).storeOutcome(row.capture(), any());
         assertThat(row.getValue().reasons())
-                .containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, secondStore));
+                .containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, STORE),
+                        RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, secondStore));
+        verifyNoInteractions(partner);
         verify(orderQuoteClient, never()).quote(any(), eq(secondStore), anyList(), any());
     }
 
@@ -421,8 +462,9 @@ class PlaceCheckoutServiceTest {
 
         CheckoutProperties properties = new CheckoutProperties(null, null, null);
         PlaceCheckoutService stopping = new PlaceCheckoutService(checkoutRepository, transactions,
-                new PlaceCheckoutValidator(properties), new QuoteReasonMapper(), orderQuoteClient, new CheckoutReplyFactory(),
-                new PlacementPlanner(), properties, StockSagaProperties.defaults(), clock, duration -> {
+                new PlaceCheckoutValidator(properties), new QuoteReasonMapper(), feeCheck(), orderQuoteClient,
+                new CheckoutReplyFactory(),
+                new PlacementPlanner(), metrics, properties, StockSagaProperties.defaults(), clock, duration -> {
                     throw new InterruptedException();
                 });
         when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Busy());
@@ -474,5 +516,115 @@ class PlaceCheckoutServiceTest {
         verify(orderQuoteClient, never()).quote(any(), any(), anyList(), any());
         verify(transactions, never()).place(any(), any());
         verify(transactions, never()).storeOutcome(any(), any());
+    }
+
+    private List<RejectionReason> rejectedWith(PlaceCheckoutCmd cmd) {
+        when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
+        when(transactions.storeOutcome(any(), any())).thenReturn(true);
+        assertThat(service.place(cmd)).isEqualTo(PlaceCheckoutOutcome.REJECTED_STORED);
+        ArgumentCaptor<Checkout> row = ArgumentCaptor.forClass(Checkout.class);
+        ArgumentCaptor<OutboxMessage> reply = ArgumentCaptor.forClass(OutboxMessage.class);
+        verify(transactions).storeOutcome(row.capture(), reply.capture());
+        verify(transactions, never()).place(any(), any());
+        assertThat(payload(reply.getValue()).reasons()).hasSameSizeAs(row.getValue().reasons());
+        return row.getValue().reasons();
+    }
+
+    @Test
+    @DisplayName("the partner is asked with the real address, the store's currency and what is left; its fee goes on the order")
+    void feeOnTheOrder() {
+        PlaceCheckoutCmd cmd = Checkouts.valid().build();
+        when(checkoutRepository.findByKey(any(), eq(3L), any())).thenReturn(Optional.empty());
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenAnswer(i -> {
+            clock.advance(Duration.ofSeconds(4));
+            return openStore();
+        });
+        when(transactions.place(any(), any())).thenReturn(PlaceResult.PLACEMENT_STARTED);
+        assertThat(service.place(cmd)).isEqualTo(PlaceCheckoutOutcome.PLACEMENT_STARTED);
+        assertThat(askedQuotes).containsExactly(QUOTE);
+        verify(partner).quote(null, cmd.delivery().address(), "VND", Duration.ofSeconds(16));
+        ArgumentCaptor<PlacementPlan> plan = ArgumentCaptor.forClass(PlacementPlan.class);
+        verify(transactions).place(plan.capture(), any());
+        assertThat(plan.getValue().orders()).singleElement().satisfies(o -> {
+            assertThat(new DeliveryFee(o.deliveryFeeAmount(), o.deliveryFeeCurrency())).isEqualTo(FEE);
+            assertThat(o.itemsTotal()).as("without the fee").isEqualByComparingTo("25000");
+        });
+    }
+
+    @Test
+    @DisplayName("another fee was shown: DELIVERY_FEE_CHANGED with the current one, next to the store's other reasons (BR-ORD-02)")
+    void feeChangedWithOtherReasons() {
+        shown = List.of(new ShownQuote(QUOTE, Checkouts.MERCHANT, STORE, new DeliveryFee(new BigDecimal("20000"), "VND"), NOW));
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(closedStore());
+        assertThat(rejectedWith(Checkouts.valid().build())).containsExactlyInAnyOrder(
+                RejectionReason.store(RejectionCode.STORE_CLOSED, STORE), RejectionReason.feeChanged(STORE, FEE));
+    }
+
+    @Test
+    @DisplayName("99 ms left for the partner: STORE_UNAVAILABLE without a call; 100 ms: it is asked")
+    void noTimeForThePartner() {
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenAnswer(i -> {
+            clock.advance(Duration.ofMillis(19_901));
+            return openStore();
+        });
+        assertThat(rejectedWith(Checkouts.valid().build()))
+                .containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, STORE));
+        verifyNoInteractions(partner);
+
+        doAnswer(i -> {
+            clock.advance(Duration.ofMillis(19_900));
+            return openStore();
+        }).when(orderQuoteClient).quote(any(), any(), anyList(), any());
+        when(transactions.place(any(), any())).thenReturn(PlaceResult.PLACEMENT_STARTED);
+        assertThat(service.place(Checkouts.valid().requestedAt(clock.instant()).build()))
+                .isEqualTo(PlaceCheckoutOutcome.PLACEMENT_STARTED);
+        verify(partner).quote(any(), any(), any(), eq(Duration.ofMillis(100)));
+    }
+
+    @Test
+    @DisplayName("a store without a usable answer: the partner is not asked, no fee reason; the refusal is counted by its code")
+    void partnerNotAsked() {
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Unavailable("HTTP 503"));
+        assertThat(rejectedWith(Checkouts.valid().build()))
+                .containsExactly(RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, STORE));
+        verifyNoInteractions(partner);
+        verify(metrics).rejected(RejectionCode.STORE_UNAVAILABLE);
+        verifyNoMoreInteractions(metrics);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"XXX", "nope"})
+    @DisplayName("a store without a usable currency: CURRENCY_MISMATCH, the partner is not asked and nothing is thrown")
+    void noUsableCurrency(String currency) {
+        when(orderQuoteClient.quote(any(), any(), anyList(), any())).thenReturn(new QuoteResult.Ok(new OrderQuote("ACTIVE",
+                currency, true, List.of(), List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", currency,
+                "Tee", "M", new BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null,
+                false, null, null, null)));
+        assertThat(rejectedWith(Checkouts.valid().build())).extracting(RejectionReason::code)
+                .containsOnly(RejectionCode.CURRENCY_MISMATCH);
+        verifyNoInteractions(partner);
+    }
+
+    static Stream<Arguments> malformedStores() {
+        UUID other = UUID.fromString("00000000-0000-0000-0000-00000000b002");
+        PlaceCheckoutCmd.Store noQuote = new PlaceCheckoutCmd.Store(Checkouts.MERCHANT, STORE, null, List.of(line("TS-M")));
+        return Stream.of(
+                Arguments.of("null", null, Set.of()),
+                Arguments.of("empty", List.of(), Set.of()),
+                Arguments.of("11 stores", IntStream.range(0, 11).mapToObj(i -> store(UUID.randomUUID(), line("TS-M")))
+                        .toList(), Set.of()),
+                Arguments.of("a null store", Arrays.asList(store(other, line("TS-M")), null), Set.of(QUOTE)),
+                Arguments.of("no quote id", List.of(noQuote), Set.of()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("malformedStores")
+    @DisplayName("malformed stores: answered INVALID_REQUEST, never an exception, and only existing quote ids are looked up")
+    void malformed(String name, List<PlaceCheckoutCmd.Store> stores, Set<UUID> ids) {
+        assertThat(rejectedWith(Checkouts.valid().stores(stores).build())).extracting(RejectionReason::code)
+                .containsOnly(RejectionCode.INVALID_REQUEST);
+        assertThat(askedQuotes).isEqualTo(ids);
+        verifyNoInteractions(partner, orderQuoteClient);
     }
 }

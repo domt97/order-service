@@ -10,6 +10,7 @@ import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.valueobject.Acceptance;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 
@@ -24,11 +25,13 @@ import java.util.UUID;
 /**
  * One order per store of a checkout (BR-ORD-01, ADR 0007). Merchant-owned through {@code merchantId}; it also carries
  * the {@code customerId} of its checkout. {@code localDate} is the store's day at placement (D8): the daily cap and the
- * order number use it. The delivery fee stays null until delivery quotes exist (D2). {@code acceptance} is the store's
+ * order number use it. The delivery fee is what the customer was shown (BR-PRC-03) and is not part of
+ * {@code itemsTotal}: the total to pay is their sum. It and the store's name are null on orders from before both were kept
+ * (V11). {@code acceptance} is the store's
  * side: the placement snapshot and the accept/reject fields (BR-ORD-08).
  */
 public record Order(OrderId id, CheckoutId checkoutId, CustomerId customerId, MerchantId merchantId, StoreId storeId,
-                    String storeCode, LocalDate localDate, Integer orderSeq, String orderNumber, OrderStatus status,
+                    String storeCode, String storeName, LocalDate localDate, Integer orderSeq, String orderNumber, OrderStatus status,
                     StockState stockState, List<RejectionReason> reserveRejection, Instant reserveExpiresAt,
                     Instant stockDueAt, int stockAttempts, Boolean releaseRestock, String releaseReason,
                     String currency, BigDecimal itemsTotal, UUID deliveryQuoteId, BigDecimal deliveryFeeAmount,
@@ -66,23 +69,22 @@ public record Order(OrderId id, CheckoutId checkoutId, CustomerId customerId, Me
         }
     }
 
-    /** A new order at placement: PENDING, ReserveStock sent; items total = sum of the line totals (BR-ORD-04). */
+    /**
+     * A new order at placement: PENDING, ReserveStock sent; items total = sum of the line totals (BR-ORD-04).
+     * {@code deliveryFee} is in the order's currency.
+     */
     public static Order pending(CheckoutId checkoutId, CustomerId customerId, MerchantId merchantId, StoreId storeId,
-                                String storeCode, LocalDate localDate, String currency, UUID deliveryQuoteId,
-                                DeliverySnapshot delivery, List<OrderLine> lines, Acceptance acceptance,
-                                Instant now) {
+                                String storeCode, String storeName, LocalDate localDate, String currency,
+                                UUID deliveryQuoteId, DeliveryFee deliveryFee, DeliverySnapshot delivery,
+                                List<OrderLine> lines, Acceptance acceptance, Instant now) {
+        if (!deliveryFee.currency().equals(currency)) {
+            throw new IllegalArgumentException("The delivery fee must be in the order's currency");
+        }
         BigDecimal total = lines.stream().map(OrderLine::lineTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
-        return new Order(OrderId.newOrderId(), checkoutId, customerId, merchantId, storeId, storeCode, localDate, null,
+        return new Order(OrderId.newOrderId(), checkoutId, customerId, merchantId, storeId, storeCode, storeName, localDate, null,
                 null, OrderStatus.PENDING, StockState.RESERVE_SENT, null, null, null, 0, null, null, currency, total,
-                deliveryQuoteId, null, null, delivery, lines, null, null, acceptance, now, now);
-    }
-
-    /** {@link #pending} for a store that accepts by hand and has no preparation time. */
-    public static Order pending(CheckoutId checkoutId, CustomerId customerId, MerchantId merchantId, StoreId storeId,
-                                String storeCode, LocalDate localDate, String currency, UUID deliveryQuoteId,
-                                DeliverySnapshot delivery, List<OrderLine> lines, Instant now) {
-        return pending(checkoutId, customerId, merchantId, storeId, storeCode, localDate, currency, deliveryQuoteId,
-                delivery, lines, Acceptance.manual(), now);
+                deliveryQuoteId, deliveryFee.amount(), deliveryFee.currency(), delivery, lines, null, null, acceptance,
+                now, now);
     }
 
     /**

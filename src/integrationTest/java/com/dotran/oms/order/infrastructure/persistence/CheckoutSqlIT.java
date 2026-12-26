@@ -54,9 +54,25 @@ class CheckoutSqlIT extends PostgresIT {
         UUID cart = UUID.randomUUID();
         Checkout row = rejected(customer, cart, "a".repeat(64));
         checkouts.insertIfAbsent(row);
-        jdbc.update("UPDATE checkouts SET reasons = jsonb_set(reasons, '{0,deliveryFee}', "
+        jdbc.update("UPDATE checkouts SET reasons = jsonb_set(reasons, '{0,later}', "
                 + "'{\"amount\": 30000, \"currency\": \"VND\"}') WHERE cart_id = ?", cart);
         assertThat(checkouts.findByKey(CartId.of(cart), 3, CustomerId.of(customer))).contains(row);
+    }
+
+    @Test
+    @DisplayName("a reason with the current fee round-trips; the stored number is plain")
+    void reasonWithFee() {
+        UUID customer = UUID.randomUUID();
+        UUID cart = UUID.randomUUID();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Checkout row = Checkout.rejected(CheckoutStatus.REJECTED, CustomerId.of(customer), CartId.of(cart), 3,
+                "a".repeat(64), List.of(RejectionReason.feeChanged(UUID.randomUUID(),
+                        new com.dotran.oms.order.domain.valueobject.DeliveryFee(new java.math.BigDecimal("3E+4"), "VND"))),
+                EventId.of(UUID.randomUUID()), now.minusSeconds(5), now);
+        checkouts.insertIfAbsent(row);
+        assertThat(checkouts.findByKey(CartId.of(cart), 3, CustomerId.of(customer))).contains(row);
+        assertThat(jdbc.queryForObject("SELECT reasons::text FROM checkouts WHERE cart_id = ?", String.class, cart))
+                .contains("\"amount\": 30000,");
     }
 
     @Test

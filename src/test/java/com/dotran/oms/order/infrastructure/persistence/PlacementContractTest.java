@@ -1,5 +1,7 @@
 package com.dotran.oms.order.infrastructure.persistence;
 
+import com.dotran.oms.order.domain.valueobject.Acceptance;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.core.domain.id.MerchantId;
@@ -50,14 +52,15 @@ class PlacementContractTest {
 
     private static Order order(CheckoutId checkout, int lines) {
         return Order.pending(checkout, CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
-                StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(),
-                DELIVERY, IntStream.range(0, lines).mapToObj(i -> OrderLine.snapshot(UUID.randomUUID(),
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 21), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                IntStream.range(0, lines).mapToObj(i -> OrderLine.snapshot(UUID.randomUUID(),
                         ProductId.of(UUID.randomUUID()), "S".repeat(90) + i, "Tee", null, 99,
-                        new BigDecimal("25000"), "VND", 0, NOTE)).toList(), NOW);
+                        new BigDecimal("25000"), "VND", 0, NOTE)).toList(), Acceptance.manual(), NOW);
     }
 
     private static Order numbered(Order o, String number) {
-        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(), o.storeName(),
                 o.localDate(), 1, number, com.dotran.oms.order.domain.enums.OrderStatus.PLACED,
                 com.dotran.oms.order.domain.enums.StockState.CONFIRM_SENT, null, null, NOW.plusSeconds(150), 0, null,
                 null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(), null, null, o.delivery(), o.lines(), NOW,

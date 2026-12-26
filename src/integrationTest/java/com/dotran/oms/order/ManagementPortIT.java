@@ -12,6 +12,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayInputStream;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -86,7 +88,7 @@ class ManagementPortIT {
         assertThat(status(managementPort, "/actuator/env", null)).isEqualTo(401);
     }
 
-    /** Real Tomcat; the request log itself runs only for a signed-in caller: DeliveryQuoteLoggingTest covers that. */
+    /** Real Tomcat. */
     @Test
     @DisplayName("an address sent as a form or multipart: 415 before security; JSON and no content type go on")
     void addressAsForm(CapturedOutput output) throws Exception {
@@ -101,6 +103,24 @@ class ManagementPortIT {
         assertThat(post("application/json; charset=utf-8", json)).as("JSON goes on to security").isEqualTo(401);
         assertThat(post(null, json)).as("no content type goes on to security").isEqualTo(401);
         assertThat(output.getAll()).doesNotContain("Zed");
+    }
+
+    @Test
+    @DisplayName("a body above 16 KB: 413 before security, with a length and chunked; 16 KB goes on; the query is in no log line")
+    void bodySize(CapturedOutput output) throws Exception {
+        for (boolean chunked : new boolean[]{false, true}) {
+            for (int size : new int[]{16_384, 16_385}) {
+                byte[] body = "x".repeat(size).getBytes(StandardCharsets.US_ASCII);
+                HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + serverPort
+                                + "/v1/order/me/delivery-quotes?line1=81+Zed+Street")).version(HttpClient.Version.HTTP_1_1)
+                        .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                        .POST(chunked ? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body))
+                                : HttpRequest.BodyPublishers.ofByteArray(body)).build();
+                assertThat(http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode())
+                        .as("%d bytes, chunked=%s", size, chunked).isEqualTo(size > 16_384 ? 413 : 401);
+            }
+        }
+        assertThat(output.getAll()).contains("POST /v1/order/me/delivery-quotes 413").doesNotContain("Zed");
     }
 
     private int post(String contentType, String body) throws Exception {
