@@ -1,5 +1,7 @@
 package com.dotran.oms.order.infrastructure.persistence;
 
+import java.math.BigDecimal;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
 import com.dotran.oms.order.application.config.CheckoutProperties;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
@@ -141,5 +143,16 @@ class CheckoutRejectedContractTest {
                 com.dotran.oms.order.infrastructure.message.PlaceCheckoutConsumerTestAccess.sample());
         ((com.fasterxml.jackson.databind.node.ObjectNode) node.at("/stores/0/lines/0")).put("note", note);
         return node;
+    }
+
+    @Test
+    @DisplayName("DELIVERY_FEE_CHANGED carries the current fee as a plain number and its currency; other reasons have no fee")
+    void feeChanged() throws Exception {
+        JsonNode payload = json(factory.rejected(Checkouts.valid().build(), CheckoutId.newId(), List.of(
+                RejectionReason.store(RejectionCode.STORE_CLOSED, STORE),
+                RejectionReason.feeChanged(STORE, new DeliveryFee(new BigDecimal("3E+4"), "VND"))), NOW));
+        assertThat(ContractSchemas.validate("CheckoutRejected", payload)).isEmpty();
+        assertThat(payload.at("/reasons/1/deliveryFee").toString()).isEqualTo("{\"amount\":30000,\"currency\":\"VND\"}");
+        assertThat(payload.get("reasons").get(0).has("deliveryFee")).isFalse();
     }
 }

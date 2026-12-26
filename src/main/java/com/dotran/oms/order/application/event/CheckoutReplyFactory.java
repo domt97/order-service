@@ -26,9 +26,7 @@ public class CheckoutReplyFactory {
         CheckoutRejectedEvent payload = new CheckoutRejectedEvent(eventId, CheckoutRejectedEvent.TYPE, now,
                 cmd.eventId().getValue(), cmd.customerId().getValue(), cmd.cartId().getValue(), cmd.cartVersion(),
                 checkoutId == null ? null : checkoutId.getValue(),
-                RejectionReason.normalise(reasons).stream()
-                        .map(r -> new CheckoutRejectedEvent.Reason(r.storeId(), r.sku(), r.code().name()))
-                        .toList());
+                RejectionReason.normalise(reasons).stream().map(CheckoutRejectedEvent.Reason::of).toList());
         return new OutboxMessage(eventId, cmd.customerId().getValue(), null, CheckoutRejectedEvent.AGGREGATE_TYPE,
                 cmd.cartId().getValue(), CheckoutRejectedEvent.TYPE, payload);
     }
@@ -66,9 +64,7 @@ public class CheckoutReplyFactory {
         CheckoutRejectedEvent payload = new CheckoutRejectedEvent(eventId, CheckoutRejectedEvent.TYPE, now,
                 checkout.causationId().getValue(), checkout.customerId().getValue(), checkout.cartId().getValue(),
                 checkout.cartVersion(), checkout.id().getValue(),
-                RejectionReason.normalise(reasons).stream()
-                        .map(r -> new CheckoutRejectedEvent.Reason(r.storeId(), r.sku(), r.code().name()))
-                        .toList());
+                RejectionReason.normalise(reasons).stream().map(CheckoutRejectedEvent.Reason::of).toList());
         return new OutboxMessage(eventId, checkout.customerId().getValue(), null, CheckoutRejectedEvent.AGGREGATE_TYPE,
                 checkout.cartId().getValue(), CheckoutRejectedEvent.TYPE, payload);
     }

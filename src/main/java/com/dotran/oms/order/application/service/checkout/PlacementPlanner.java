@@ -10,6 +10,7 @@ import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.domain.model.OrderLine;
 import com.dotran.oms.order.domain.valueobject.Acceptance;
 import com.dotran.oms.order.domain.valueobject.CurrencyRules;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import com.dotran.oms.order.domain.valueobject.PlacementPlan;
 import com.dotran.oms.order.domain.valueobject.StoreOrder;
@@ -25,24 +26,26 @@ import java.util.stream.Collectors;
  * Builds the orders of a checkout that passed every check: one per store (BR-ORD-01), each line snapshotted from the
  * store's quote (BR-ORD-03) with the shopper's note (BR-CRT-09), totals rounded to the currency (BR-ORD-04), the
  * delivery data copied (BR-ORD-15) and the store's local day kept (D8), with the store's auto-accept and preparation
- * time (decision Q-D). Only called after
- * {@link QuoteReasonMapper} found no reason, so every SKU is in its quote with a price and a name, the currency has
+ * time (decision Q-D), its name and the delivery fee the customer was shown (BR-PRC-03). Only called after
+ * {@link QuoteReasonMapper} and {@link DeliveryFeeCheck} found no reason, so every SKU is in its quote with a price and a name, the currency has
  * minor units and the local day is known.
  */
 @Component
 public class PlacementPlanner {
 
-    public PlacementPlan plan(Checkout checkout, PlaceCheckoutCmd cmd, Map<UUID, OrderQuote> quotes, Instant now) {
+    public PlacementPlan plan(Checkout checkout, PlaceCheckoutCmd cmd, Map<UUID, OrderQuote> quotes,
+                              Map<UUID, DeliveryFee> fees, Instant now) {
         DeliverySnapshot delivery = delivery(cmd.delivery());
         return new PlacementPlan(checkout, cmd.stores().stream()
-                .map(store -> storeOrder(checkout, cmd, store, quotes.get(store.storeId()), delivery, now))
+                .map(store -> storeOrder(checkout, cmd, store, quotes.get(store.storeId()),
+                        fees.get(store.storeId()), delivery, now))
                 .toList());
     }
 
     private static StoreOrder storeOrder(Checkout checkout, PlaceCheckoutCmd cmd, PlaceCheckoutCmd.Store store,
-                                         OrderQuote quote, DeliverySnapshot delivery, Instant now) {
-        if (quote == null) {
-            throw new IllegalStateException("No quote for storeId=" + store.storeId());
+                                         OrderQuote quote, DeliveryFee fee, DeliverySnapshot delivery, Instant now) {
+        if (quote == null || fee == null) {
+            throw new IllegalStateException("No quote or no delivery fee for storeId=" + store.storeId());
         }
         int minorUnits = CurrencyRules.minorUnits(quote.storeCurrency()).orElseThrow(() ->
                 new IllegalStateException("Unusable currency for storeId=" + store.storeId()));
@@ -55,8 +58,8 @@ public class PlacementPlanner {
                     sku.skuName(), line.quantity(), sku.price(), quote.storeCurrency(), minorUnits, line.note());
         }).toList();
         Order order = Order.pending(checkout.id(), cmd.customerId(), MerchantId.of(store.merchantId()),
-                StoreId.of(store.storeId()), quote.storeCode(), quote.localDate(), quote.storeCurrency(),
-                store.quoteId(), delivery, lines,
+                StoreId.of(store.storeId()), quote.storeCode(), quote.storeName(), quote.localDate(),
+                quote.storeCurrency(), store.quoteId(), fee, delivery, lines,
                 Acceptance.snapshot(quote.autoAcceptOrder(), quote.preparationTimeMinutes()), now);
         return new StoreOrder(order, quote.maxOrdersPerDay());
     }

@@ -1,5 +1,6 @@
 package com.dotran.oms.order.support;
 
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.core.domain.id.MerchantId;
@@ -53,13 +54,17 @@ public final class Orders {
     public static Order pending(CheckoutId checkout, UUID customer, UUID merchant, UUID store, Instant now,
                                 OrderLine... lines) {
         return Order.pending(checkout, CustomerId.of(customer), MerchantId.of(merchant), StoreId.of(store), "HCM01",
-                DAY, "VND", UUID.randomUUID(), DELIVERY, List.of(lines), now);
+                "Ben Thanh", DAY, "VND", UUID.randomUUID(),
+                new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY, List.of(lines),
+                Acceptance.manual(), now);
     }
 
     /** {@link #pending} with the store's acceptance settings (auto-accept, preparation time). */
     public static Order pending(CheckoutId checkout, UUID customer, UUID merchant, UUID store, Acceptance acceptance,
                                 Instant now, OrderLine... lines) {
         return Order.pending(checkout, CustomerId.of(customer), MerchantId.of(merchant), StoreId.of(store), "HCM01",
-                DAY, "VND", UUID.randomUUID(), DELIVERY, List.of(lines), acceptance, now);
+                "Ben Thanh", DAY, "VND", UUID.randomUUID(),
+                new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY, List.of(lines), acceptance,
+                now);
     }
 }

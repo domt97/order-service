@@ -1,15 +1,19 @@
 package com.dotran.oms.order.application.service.checkout;
 
+import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
 import com.dotran.oms.order.application.event.OutboxMessage;
 import com.dotran.oms.order.application.event.StockCommandFactory;
 import com.dotran.oms.order.application.repository.CheckoutRepository;
+import com.dotran.oms.order.application.repository.DeliveryQuoteRepository;
+import com.dotran.oms.order.application.repository.DeliveryQuoteRepository.ShownQuote;
 import com.dotran.oms.order.application.repository.OrderRepository;
 import com.dotran.oms.order.application.repository.OutboxEventRepository;
 import com.dotran.oms.order.application.repository.StoreDayCounterRepository;
 import com.dotran.oms.order.application.repository.StoreDayCounterRepository.SlotResult;
 import com.dotran.oms.order.application.repository.TransactionTimeoutRepository;
+import com.dotran.oms.order.common.id.CartId;
 import com.dotran.oms.order.domain.model.Checkout;
 import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.domain.valueobject.PlacementPlan;
@@ -22,10 +26,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * The write transactions of a checkout, in their own bean so the proxy applies {@code @Transactional} (a self-call from
+ * The transactions of a checkout, in their own bean so the proxy applies {@code @Transactional} (a self-call from
  * {@link PlaceCheckoutService} would not). Bounded as ADR 0007 *Timeouts* requires: lock 2 s, statement 3 s,
  * transaction 5 s (placement: 10 s, it writes up to 10 orders × 100 lines).
  */
@@ -40,11 +46,27 @@ public class CheckoutTransactions {
 
     private final CheckoutRepository checkoutRepository;
     private final OrderRepository orderRepository;
+    private final DeliveryQuoteRepository deliveryQuotes;
     private final StoreDayCounterRepository counters;
     private final OutboxEventRepository outboxEventRepository;
     private final TransactionTimeoutRepository transactionTimeoutRepository;
     private final StockCommandFactory stockCommands;
     private final CheckoutReplyFactory replies;
+
+    /**
+     * The key's stored row and, when there is none, the fees the customer was shown under the command's quote ids: one
+     * short read, so a placement waits for a connection once, not twice.
+     */
+    @Transactional(readOnly = true, timeout = TRANSACTION_TIMEOUT_SECONDS)
+    public Lookup lookup(CartId cartId, long cartVersion, CustomerId customerId, Set<UUID> quoteIds) {
+        transactionTimeoutRepository.applyLocal(LOCK_TIMEOUT, STATEMENT_TIMEOUT);
+        Optional<Checkout> row = checkoutRepository.findByKey(cartId, cartVersion, customerId);
+        return new Lookup(row, row.isPresent() ? List.of() : deliveryQuotes.findShown(customerId, quoteIds));
+    }
+
+    /** {@code shown}: only this customer's quotes; an unknown id is missing. */
+    public record Lookup(Optional<Checkout> checkout, List<ShownQuote> shown) {
+    }
 
     /**
      * Starts the placement (ADR 0007): the PENDING checkout under its key, the orders with their lines and history,

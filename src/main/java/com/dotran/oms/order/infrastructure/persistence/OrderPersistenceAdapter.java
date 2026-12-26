@@ -54,7 +54,7 @@ import static com.dotran.oms.order.infrastructure.persistence.JdbcValues.uuidArr
 public class OrderPersistenceAdapter implements OrderRepository {
 
     private static final String COLUMNS = """
-            id, checkout_id, customer_id, merchant_id, store_id, store_code, local_date, order_seq, order_number,
+            id, checkout_id, customer_id, merchant_id, store_id, store_code, store_name, local_date, order_seq, order_number,
             status, stock_state, reserve_rejection, reserve_expires_at, stock_due_at, stock_attempts, release_restock,
             release_reason, currency, items_total, delivery_quote_id, delivery_fee_amount, delivery_fee_currency,
             recipient_name, phone, line1, line2, ward, district, city, postal_code, country, placed_at, confirmed_at,
@@ -62,14 +62,14 @@ public class OrderPersistenceAdapter implements OrderRepository {
             created_at, updated_at
             """;
     private static final String INSERT_ORDER = """
-            INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, local_date, status,
-                                stock_state, stock_attempts, currency, items_total, delivery_quote_id, recipient_name,
-                                phone, line1, line2, ward, district, city, postal_code, country, auto_accept,
-                                preparation_minutes, created_at, updated_at)
-            VALUES (:id, :checkoutId, :customerId, :merchantId, :storeId, :storeCode, :localDate, :status,
-                    :stockState, 0, :currency, :itemsTotal, :deliveryQuoteId, :recipientName, :phone, :line1, :line2,
-                    :ward, :district, :city, :postalCode, :country, :autoAccept, :preparationMinutes, :createdAt,
-                    :updatedAt)
+            INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, store_name, local_date, status,
+                                stock_state, stock_attempts, currency, items_total, delivery_quote_id, delivery_fee_amount,
+                                delivery_fee_currency, recipient_name, phone, line1, line2, ward, district, city,
+                                postal_code, country, auto_accept, preparation_minutes, created_at, updated_at)
+            VALUES (:id, :checkoutId, :customerId, :merchantId, :storeId, :storeCode, :storeName, :localDate, :status,
+                    :stockState, 0, :currency, :itemsTotal, :deliveryQuoteId, :feeAmount, :feeCurrency,
+                    :recipientName, :phone, :line1, :line2, :ward, :district, :city, :postalCode, :country, :autoAccept,
+                    :preparationMinutes, :createdAt, :updatedAt)
             """;
     private static final String INSERT_LINE = """
             INSERT INTO order_lines (id, order_id, cart_line_id, product_id, sku, product_name, sku_name, quantity,
@@ -306,6 +306,9 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("merchantId", o.merchantId().getValue())
                 .addValue("storeId", o.storeId().getValue())
                 .addValue("storeCode", o.storeCode())
+                .addValue("storeName", o.storeName())
+                .addValue("feeAmount", o.deliveryFeeAmount())
+                .addValue("feeCurrency", o.deliveryFeeCurrency())
                 .addValue("localDate", Date.valueOf(o.localDate()))
                 .addValue("status", o.status().name())
                 .addValue("stockState", o.stockState().name())
@@ -387,6 +390,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
         MerchantId merchantId = MerchantId.of(rs.getObject("merchant_id", UUID.class));
         StoreId storeId = StoreId.of(rs.getObject("store_id", UUID.class));
         String storeCode = rs.getString("store_code");
+        String storeName = rs.getString("store_name");
         LocalDate localDate = rs.getDate("local_date").toLocalDate();
         Integer seq = rs.getObject("order_seq", Integer.class);
         String number = rs.getString("order_number");
@@ -419,7 +423,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
         Instant createdAt = instant(rs.getObject("created_at", OffsetDateTime.class));
         Instant updatedAt = instant(rs.getObject("updated_at", OffsetDateTime.class));
         return new Row(id, lines -> new Order(OrderId.of(id), checkoutId, customerId, merchantId, storeId, storeCode,
-                localDate, seq, number, status, stock, rejection, reserveExpiresAt, stockDueAt, attempts, restock,
+                storeName, localDate, seq, number, status, stock, rejection, reserveExpiresAt, stockDueAt, attempts, restock,
                 releaseReason, currency, itemsTotal, quoteId, feeAmount, feeCurrency, delivery, lines, placedAt,
                 confirmedAt, acceptance, createdAt, updatedAt));
     }

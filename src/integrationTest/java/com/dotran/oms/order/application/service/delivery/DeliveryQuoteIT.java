@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.service.delivery;
 
+import java.util.Set;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.StoreId;
@@ -268,5 +269,16 @@ class DeliveryQuoteIT extends PostgresIT {
             answer.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("findShown: only this customer's quotes among the ids, with fee and time; no ids → none")
+    void findShown() {
+        UUID mine = shown(customer, merchant, vnd("25000"), now);
+        shown(customer, merchant, vnd("30000"), now);
+        UUID theirs = shown(UUID.randomUUID(), merchant, vnd("25000"), now);
+        assertThat(inTx(() -> quoteRepository.findShown(CustomerId.of(customer), Set.of(mine, theirs, UUID.randomUUID()))))
+                .containsExactly(new DeliveryQuoteRepository.ShownQuote(mine, merchant, store, vnd("25000"), now));
+        assertThat(inTx(() -> quoteRepository.findShown(CustomerId.of(customer), Set.of()))).isEmpty();
     }
 }

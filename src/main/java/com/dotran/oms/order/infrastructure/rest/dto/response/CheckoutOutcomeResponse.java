@@ -2,6 +2,7 @@ package com.dotran.oms.order.infrastructure.rest.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
@@ -16,6 +17,11 @@ public record CheckoutOutcomeResponse(String status, UUID checkoutId, List<Place
 
     public record Reason(@JsonInclude(JsonInclude.Include.NON_NULL) UUID storeId,
                          @JsonInclude(JsonInclude.Include.NON_NULL) String sku,
-                         String code) {
+                         String code,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Fee deliveryFee) {
+    }
+
+    /** The store's current fee, only for {@code DELIVERY_FEE_CHANGED} (BR-PRC-03). */
+    public record Fee(BigDecimal amount, String currency) {
     }
 }

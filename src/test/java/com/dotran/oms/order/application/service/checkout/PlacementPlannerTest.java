@@ -1,5 +1,8 @@
 package com.dotran.oms.order.application.service.checkout;
 
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.EventId;
 import com.dotran.oms.order.application.command.checkout.PlaceCheckoutCmd;
@@ -17,14 +20,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PlacementPlannerTest {
 
+    private static final Map<UUID, DeliveryFee> FEES =
+            Map.of(Checkouts.STORE, new DeliveryFee(new BigDecimal("25000"), "VND"));
+
     private static OrderQuote quote(boolean autoAccept, Integer preparationMinutes) {
         return new OrderQuote("ACTIVE", "VND", true, List.of(), List.of(new OrderQuote.SkuQuote("TS-M", true,
                 Checkouts.PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new BigDecimal("25000"))), "HCM01",
-                "Asia/Ho_Chi_Minh", LocalDate.of(2026, 11, 16), 40, autoAccept, preparationMinutes, null, null);
+                "Asia/Ho_Chi_Minh", LocalDate.of(2026, 11, 16), 40, autoAccept, preparationMinutes, "Ben Thanh", null);
     }
 
     @ParameterizedTest(name = "autoAccept={0}, preparation={1} → {2}")
@@ -35,7 +42,7 @@ class PlacementPlannerTest {
         Checkout checkout = Checkout.pending(CustomerId.of(Checkouts.CUSTOMER), CartId.of(UUID.randomUUID()), 3,
                 "a".repeat(64), EventId.of(UUID.randomUUID()), Checkouts.NOW, Checkouts.NOW,
                 Checkouts.NOW.plusSeconds(150));
-        var plan = new PlacementPlanner().plan(checkout, cmd, Map.of(Checkouts.STORE, quote(autoAccept, preparation)),
+        var plan = new PlacementPlanner().plan(checkout, cmd, Map.of(Checkouts.STORE, quote(autoAccept, preparation)), FEES,
                 Checkouts.NOW);
         assertThat(plan.orders()).singleElement().satisfies(s ->
                 assertThat(s.acceptance()).isEqualTo(Acceptance.snapshot(autoAccept, stored)));
@@ -49,9 +56,28 @@ class PlacementPlannerTest {
         Checkout checkout = Checkout.pending(CustomerId.of(Checkouts.CUSTOMER), CartId.of(UUID.randomUUID()), 3,
                 "a".repeat(64), EventId.of(UUID.randomUUID()), Checkouts.NOW, Checkouts.NOW,
                 Checkouts.NOW.plusSeconds(150));
-        var plan = new PlacementPlanner().plan(checkout, cmd, Map.of(Checkouts.STORE, quote(false, null)),
+        var plan = new PlacementPlanner().plan(checkout, cmd, Map.of(Checkouts.STORE, quote(false, null)), FEES,
                 Checkouts.NOW);
         assertThat(plan.orders()).singleElement().satisfies(o -> assertThat(o.lines()).singleElement()
                 .satisfies(l -> assertThat(l.note()).isEqualTo(note)));
+    }
+
+    @Test
+    @DisplayName("the store's name and the confirmed fee go on the order; the items total stays without the fee (BR-PRC-03)")
+    void feeAndStoreName() {
+        PlaceCheckoutCmd cmd = Checkouts.valid().build();
+        Checkout checkout = Checkout.pending(CustomerId.of(Checkouts.CUSTOMER), CartId.of(UUID.randomUUID()), 3,
+                "a".repeat(64), EventId.of(UUID.randomUUID()), Checkouts.NOW, Checkouts.NOW,
+                Checkouts.NOW.plusSeconds(150));
+        var quotes = Map.of(Checkouts.STORE, quote(false, null));
+        assertThat(new PlacementPlanner().plan(checkout, cmd, quotes, FEES, Checkouts.NOW).orders()).singleElement()
+                .satisfies(o -> {
+                    assertThat(o.storeName()).isEqualTo("Ben Thanh");
+                    assertThat(o.deliveryFeeAmount()).isEqualByComparingTo("25000");
+                    assertThat(o.deliveryFeeCurrency()).isEqualTo("VND");
+                    assertThat(o.itemsTotal()).isEqualByComparingTo("25000");
+                });
+        assertThatThrownBy(() -> new PlacementPlanner().plan(checkout, cmd, quotes, Map.of(), Checkouts.NOW))
+                .as("never an order without a fee").isInstanceOf(IllegalStateException.class);
     }
 }

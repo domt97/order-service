@@ -167,7 +167,7 @@ class OrderPiiErrorIT extends PostgresIT {
         Order ok = Orders.pending(c.id(), customer, merchant, UUID.randomUUID(), now, Orders.line("A", "1000", 1));
         Order base = Orders.pending(c.id(), customer, merchant, UUID.randomUUID(), now, Orders.line("B", "1000", 1));
         Order negative = new Order(base.id(), base.checkoutId(), base.customerId(), base.merchantId(), base.storeId(),
-                base.storeCode(), base.localDate(), null, null, base.status(), base.stockState(), null, null, null, 0,
+                base.storeCode(), base.storeName(), base.localDate(), null, null, base.status(), base.stockState(), null, null, null, 0,
                 null, null, base.currency(), BigDecimal.valueOf(-1), base.deliveryQuoteId(), null, null,
                 base.delivery(), base.lines(), null, null, base.acceptance(), now, now);
 

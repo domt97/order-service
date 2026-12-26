@@ -135,6 +135,14 @@ class CheckoutExpiryInternalControllerTest {
                         + "{\"storeId\":\"%s\",\"sku\":\"TS-M\",\"code\":\"INSUFFICIENT_STOCK\"}]}")
                         .formatted(CHECKOUT.getValue(), store), true));
 
+        answers(CheckoutStatus.REJECTED, List.of(), List.of(RejectionReason.feeChanged(store,
+                new com.dotran.oms.order.domain.valueobject.DeliveryFee(new java.math.BigDecimal("30000"), "VND"))));
+        mvc.perform(valid().with(service("cart-service"))).andExpect(status().isOk())
+                .andExpect(content().json(("{\"status\":\"REJECTED\",\"checkoutId\":\"%s\",\"orders\":[],\"reasons\":["
+                        + "{\"storeId\":\"%s\",\"code\":\"DELIVERY_FEE_CHANGED\","
+                        + "\"deliveryFee\":{\"amount\":30000,\"currency\":\"VND\"}}]}")
+                        .formatted(CHECKOUT.getValue(), store), true));
+
         answers(CheckoutStatus.PENDING, List.of(), List.of());
         mvc.perform(valid().with(service("cart-service"))).andExpect(status().isOk())
                 .andExpect(content().json(("{\"status\":\"PENDING\",\"checkoutId\":\"%s\",\"orders\":[],"

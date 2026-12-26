@@ -81,7 +81,7 @@ class DeliveryQuoteLoggingTest {
     }
 
     @Test
-    @DisplayName("sent as a form by a signed-in customer: 415, and the request log, which prints form parameters, never sees it")
+    @DisplayName("sent as a form by a signed-in customer: 415, and it is in no log line")
     void addressAsForm(CapturedOutput output) throws Exception {
         ResultActions answer = mvc.perform(post("/v1/order/me/delivery-quotes").contentType(MediaType.APPLICATION_FORM_URLENCODED)
                 .content("line1=" + STREET.replace(' ', '+')).with(customer()));
@@ -90,7 +90,18 @@ class DeliveryQuoteLoggingTest {
         answer.andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
         call("{}", MediaType.APPLICATION_JSON);
-        assertThat(output.getAll()).as("the request log is on").contains("Incoming Request: method=POST");
+        assertThat(output.getAll()).as("one line per request, without parameters")
+                .contains("POST /v1/order/me/delivery-quotes 415").doesNotContain("Incoming Request");
+    }
+
+    @Test
+    @DisplayName("put into the query string by mistake: no log line of this service has it at the shipped levels")
+    void addressInTheQuery(CapturedOutput output) throws Exception {
+        logging.setLogLevel(LoggingSystem.ROOT_LOGGER_NAME, LogLevel.INFO);
+        ResultActions answer = mvc.perform(post("/v1/order/me/delivery-quotes?line1=81 Zed Street")
+                .contentType(MediaType.APPLICATION_JSON).content("{").with(customer()));
+        assertThat(output.getAll()).contains("POST /v1/order/me/delivery-quotes 400").doesNotContain("Zed");
+        answer.andExpect(status().isBadRequest());
     }
 
     private void call(String body, MediaType accept) throws Exception {

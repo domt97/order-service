@@ -10,6 +10,7 @@ import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.valueobject.Acceptance;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,12 +38,13 @@ class OrderTest {
     @DisplayName("pending: PENDING / RESERVE_SENT, no number, no fee, items total = sum of line totals")
     void pending() {
         Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
-                StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(), DELIVERY,
-                List.of(line("10000", 2), line("5000", 1)), Instant.EPOCH);
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 21), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(line("10000", 2), line("5000", 1)), Acceptance.manual(), Instant.EPOCH);
         assertThat(o.status()).isEqualTo(OrderStatus.PENDING);
         assertThat(o.stockState()).isEqualTo(StockState.RESERVE_SENT);
         assertThat(o.orderNumber()).isNull();
-        assertThat(o.deliveryFeeAmount()).isNull();
+        assertThat(o.deliveryFeeAmount()).isEqualByComparingTo("25000");
         assertThat(o.stockDueAt()).isNull();
         assertThat(o.itemsTotal()).isEqualByComparingTo("25000");
     }
@@ -50,13 +52,15 @@ class OrderTest {
     @Test
     @DisplayName("an order needs a line; delivery data never appears in toString (BR-ORD-15)")
     void invariants() {
-        assertThatThrownBy(() -> Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()),
-                MerchantId.of(UUID.randomUUID()), StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21),
-                "VND", UUID.randomUUID(), DELIVERY, List.of(), Instant.EPOCH))
+        assertThatThrownBy(() -> Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 21), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(), Acceptance.manual(), Instant.EPOCH))
                 .isInstanceOf(IllegalArgumentException.class);
         Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
-                StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 21), "VND", UUID.randomUUID(), DELIVERY,
-                List.of(line("1", 1)), Instant.EPOCH);
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 21), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(line("1", 1)), Acceptance.manual(), Instant.EPOCH);
         assertThat(o.toString()).doesNotContain("Nguyen", "0901234567", "Le Loi", "Ho Chi Minh");
     }
 
@@ -65,10 +69,11 @@ class OrderTest {
     /** An order the store could see (confirmed), in the given state and with the given store reject reason. */
     private static Order seen(OrderStatus status, StockState stock, StoreRejectReason reason) {
         Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
-                StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26), "VND", UUID.randomUUID(), DELIVERY,
-                List.of(line("1", 1)), Instant.EPOCH);
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 26), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(line("1", 1)), Acceptance.manual(), Instant.EPOCH);
         Acceptance acceptance = new Acceptance(false, null, DUE, null, null, null, reason);
-        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+        return new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(), o.storeName(),
                 o.localDate(), 1, "HCM01-261126-0001", status, stock, null, null,
                 stock.requiresDueTime() ? DUE : null, 0, null, null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(),
                 null, null, o.delivery(), o.lines(), Instant.EPOCH, DUE.minusSeconds(300), acceptance, Instant.EPOCH,
@@ -78,14 +83,15 @@ class OrderTest {
     @Test
     @DisplayName("pending keeps the acceptance snapshot; the short form is a manual store without preparation time")
     void pendingSnapshot() {
-        Order auto = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()),
-                MerchantId.of(UUID.randomUUID()), StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26),
-                "VND", UUID.randomUUID(), DELIVERY, List.of(line("1", 1)), Acceptance.snapshot(true, 15),
-                Instant.EPOCH);
+        Order auto = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 26), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(line("1", 1)), Acceptance.snapshot(true, 15), Instant.EPOCH);
         assertThat(auto.acceptance()).isEqualTo(new Acceptance(true, 15, null, null, null, null, null));
-        Order manual = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()),
-                MerchantId.of(UUID.randomUUID()), StoreId.of(UUID.randomUUID()), "HCM01", LocalDate.of(2026, 11, 26),
-                "VND", UUID.randomUUID(), DELIVERY, List.of(line("1", 1)), Instant.EPOCH);
+        Order manual = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
+                StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 26), "VND",
+                UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,
+                List.of(line("1", 1)), Acceptance.manual(), Instant.EPOCH);
         assertThat(manual.acceptance()).isEqualTo(Acceptance.manual());
         assertThat(manual.visibleToStore()).isFalse();
     }
@@ -105,7 +111,7 @@ class OrderTest {
     @DisplayName("accept of a waiting order without a deadline (unreachable since V5, kept fail-closed) is refused as window closed")
     void acceptWithoutDeadline() {
         Order o = seen(OrderStatus.PLACED, StockState.CONFIRMED, null);
-        Order noDue = new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(),
+        Order noDue = new Order(o.id(), o.checkoutId(), o.customerId(), o.merchantId(), o.storeId(), o.storeCode(), o.storeName(),
                 o.localDate(), o.orderSeq(), o.orderNumber(), o.status(), o.stockState(), null, null, null, 0, null,
                 null, o.currency(), o.itemsTotal(), o.deliveryQuoteId(), null, null, o.delivery(), o.lines(),
                 o.placedAt(), o.confirmedAt(), Acceptance.manual(), o.createdAt(), o.updatedAt());

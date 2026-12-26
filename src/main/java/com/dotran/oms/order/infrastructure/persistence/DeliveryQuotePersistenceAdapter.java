@@ -13,7 +13,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /** {@code delivery_quotes} with plain JDBC. Scoped by the customer (system rule 4); a store's merchant never changes. */
@@ -29,6 +31,10 @@ public class DeliveryQuotePersistenceAdapter implements DeliveryQuoteRepository 
                 SET quoted_at = GREATEST(delivery_quotes.quoted_at, EXCLUDED.quoted_at)
                 WHERE delivery_quotes.merchant_id = EXCLUDED.merchant_id
             RETURNING id
+            """;
+    private static final String FIND_SHOWN = """
+            SELECT id, merchant_id, store_id, fee, currency, quoted_at FROM delivery_quotes
+            WHERE id = ANY (CAST(:ids AS uuid[])) AND customer_id = :customerId
             """;
     // ARRAY(...): the rows are chosen and locked once. A row shown again meanwhile is checked again and stays.
     private static final String PURGE = """
@@ -56,6 +62,21 @@ public class DeliveryQuotePersistenceAdapter implements DeliveryQuoteRepository 
                     + " belongs to another merchant than " + merchantId.getValue());
         }
         return ids.get(0);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<ShownQuote> findShown(CustomerId customerId, Set<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query(FIND_SHOWN, new MapSqlParameterSource()
+                .addValue("ids", JdbcValues.uuidArray(ids))
+                .addValue("customerId", customerId.getValue()), (rs, i) -> new ShownQuote(
+                rs.getObject("id", UUID.class), rs.getObject("merchant_id", UUID.class),
+                rs.getObject("store_id", UUID.class),
+                new DeliveryFee(rs.getBigDecimal("fee"), rs.getString("currency")),
+                JdbcValues.instant(rs.getObject("quoted_at", OffsetDateTime.class))));
     }
 
     @Override

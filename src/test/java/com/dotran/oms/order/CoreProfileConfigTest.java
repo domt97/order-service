@@ -76,6 +76,7 @@ class CoreProfileConfigTest {
             assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("4");
             assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
             assertThat(env.getProperty("management.server.port")).isEqualTo("9068");
+            assertThat(env.getProperty("app.logging.http.enabled")).as("it prints every parameter").isEqualTo("false");
         });
     }
 

@@ -1,5 +1,9 @@
 package com.dotran.oms.order;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import com.dotran.oms.order.support.Orders;
+import com.dotran.oms.order.domain.model.Checkout;
+import com.dotran.oms.order.application.repository.CheckoutRepository;
 import com.dotran.oms.order.support.PostgresIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,6 +16,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Flyway with the settings of application.yaml on an empty database: everything lands in schema {@code orders}. */
 class FlywayMigrationIT extends PostgresIT {
+
+    @Autowired
+    private CheckoutRepository checkouts;
 
     @org.springframework.beans.factory.annotation.Autowired
     private org.flywaydb.core.Flyway flyway;
@@ -26,7 +33,7 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V10 applied into schema orders, with its history table")
+    @DisplayName("V1 to V11 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
@@ -34,8 +41,8 @@ class FlywayMigrationIT extends PostgresIT {
                 + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access', 'delivery_quotes')"))
                 .isEqualTo(9);
         assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
-                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10') AND success"))
-                .isEqualTo(10);
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11') AND success"))
+                .isEqualTo(11);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 
@@ -282,5 +289,26 @@ class FlywayMigrationIT extends PostgresIT {
         assertThat(jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "25000", "USD")).isEqualTo(1);
         assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), customer, merchant, store, "25000.0000", "VND"))
                 .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("uk_delivery_quotes_shown_fee");
+    }
+
+    @Test
+    @DisplayName("V11: an order's fee is an amount of 0 or more with its currency, or neither (orders from before)")
+    void orderDeliveryFee() {
+        String insert = "INSERT INTO orders (id, checkout_id, customer_id, merchant_id, store_id, store_code, local_date, "
+                + "status, stock_state, currency, items_total, delivery_quote_id, recipient_name, phone, line1, city, "
+                + "country, auto_accept, delivery_fee_amount, delivery_fee_currency, created_at, updated_at) "
+                + "SELECT ?, id, customer_id, ?, ?, 'HCM01', DATE '2026-12-26', 'PENDING', 'RESERVE_SENT', 'VND', 1, ?, "
+                + "'n', 'p', 'l', 'c', 'VN', false, CAST(? AS numeric), ?, now(), now() FROM checkouts";
+        Checkout checkout = Orders.pendingCheckout(UUID.randomUUID(), Orders.now());
+        inTx(() -> checkouts.insertIfAbsent(checkout));
+        for (String[] fee : new String[][]{{"25000", null}, {null, "VND"}, {"-1", "VND"}}) {
+            assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    UUID.randomUUID(), fee[0], fee[1])).as(java.util.Arrays.toString(fee))
+                    .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_orders_delivery_fee");
+        }
+        for (String[] fee : new String[][]{{null, null}, {"0", "VND"}, {"25000", "VND"}}) {
+            assertThat(jdbc.update(insert, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    fee[0], fee[1])).isEqualTo(1);
+        }
     }
 }

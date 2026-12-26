@@ -34,7 +34,7 @@ public class PlaceCheckoutConsumer {
             topics = "PlaceCheckout",
             groupId = "order-place-checkout",
             autoStartup = "${app.kafka.place-checkout.enabled:false}",
-            // One record per poll: see app.kafka.place-checkout in application.yaml (worst case 275 s < 300 s).
+            // One record per poll: see app.kafka.place-checkout in application.yaml (worst case 280 s < 300 s).
             properties = "max.poll.records=1"
     )
     public void consume(ConsumerRecord<String, String> record) throws JsonProcessingException {

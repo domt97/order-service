@@ -1,6 +1,7 @@
 package com.dotran.oms.order.infrastructure.persistence;
 
 import com.dotran.oms.order.domain.enums.RejectionCode;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -29,7 +31,8 @@ class JdbcValues {
 
     String reasonsJson(List<RejectionReason> reasons) {
         return reasons == null ? null : serializer.toJson(reasons.stream()
-                .map(r -> new StoredReason(r.code().name(), r.storeId(), r.sku())).toList());
+                .map(r -> new StoredReason(r.code().name(), r.storeId(), r.sku(), r.deliveryFee() == null ? null
+                        : new StoredFee(r.deliveryFee().amount(), r.deliveryFee().currency()))).toList());
     }
 
     List<RejectionReason> readReasons(String json) {
@@ -38,7 +41,9 @@ class JdbcValues {
         }
         try {
             return serializer.mapper().readValue(json, REASONS).stream()
-                    .map(r -> new RejectionReason(RejectionCode.valueOf(r.code()), r.storeId(), r.sku()))
+                    .map(r -> new RejectionReason(RejectionCode.valueOf(r.code()), r.storeId(), r.sku(),
+                            r.deliveryFee() == null ? null
+                                    : new DeliveryFee(r.deliveryFee().amount(), r.deliveryFee().currency())))
                     .toList();
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Unreadable stored reasons", e);
@@ -64,6 +69,10 @@ class JdbcValues {
     /** Unknown fields are ignored: during a rolling deploy a newer instance may have written more. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record StoredReason(String code, UUID storeId, String sku) {
+    record StoredReason(String code, UUID storeId, String sku, StoredFee deliveryFee) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record StoredFee(BigDecimal amount, String currency) {
     }
 }

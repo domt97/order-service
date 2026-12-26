@@ -6,7 +6,7 @@ import java.time.Duration;
 
 /**
  * {@code app.checkout} (application.yaml): STALE window (ADR 0007), accepted clock skew of requestedAt, and the time
- * for all order-quote calls of one command.
+ * for all order-quote and delivery partner calls of one command.
  */
 @ConfigurationProperties("app.checkout")
 public record CheckoutProperties(Duration staleAfter, Duration clockSkew, Duration quoteBudget) {

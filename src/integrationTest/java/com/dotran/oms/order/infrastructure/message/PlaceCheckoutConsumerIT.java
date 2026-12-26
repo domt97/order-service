@@ -56,6 +56,7 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
     @BeforeEach
     void slot() {
         wal = WalSlot.create(jdbc, "order_consumer_it");
+        shownFee("25000");
     }
 
     @AfterEach
@@ -75,6 +76,13 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
                                       "sku":%s,"quantity":1}]}]}
                 """.formatted(UUID.randomUUID(), Instant.now(), cart, Instant.now(), STORE, PRODUCT,
                 JSON.valueToTree(sku).toString());
+    }
+
+    /** The message's quote: this fee was shown to its customer for its store. */
+    private void shownFee(String amount) {
+        jdbc.update("INSERT INTO delivery_quotes (id, customer_id, merchant_id, store_id, fee, currency, quoted_at) VALUES ("
+                + "'00000000-0000-0000-0000-0000000e0001', '00000000-0000-0000-0000-00000000c001', "
+                + "'00000000-0000-0000-0000-00000000a001', ?, CAST(? AS numeric), 'VND', now())", STORE, amount);
     }
 
     private void consume(UUID cart, String value) throws Exception {
@@ -133,12 +141,18 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
     @DisplayName("an open store and a matching SKU → PENDING checkout, one order, one ReserveStock in the WAL, no reply")
     void placementStarted() throws Exception {
         quotes = new StubQuotes(store -> new QuoteResult.Ok(new OrderQuote("ACTIVE", "VND", true, List.of(),
-                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null, null, null)));
+                List.of(new OrderQuote.SkuQuote("TS-M", true, PRODUCT, "ACTIVE", "ACTIVE", "VND", "Tee", "M", new java.math.BigDecimal("25000"))), "HCM01", "Asia/Ho_Chi_Minh", java.time.LocalDate.of(2026, 11, 16), null, false, null, "Ben Thanh", null)));
         UUID cart = UUID.randomUUID();
         consume(cart, message(cart, "TS-M"));
         assertThat(count("SELECT count(*) FROM checkouts WHERE cart_id = ? AND status = 'PENDING'", cart)).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM orders o JOIN checkouts c ON c.id = o.checkout_id "
                 + "WHERE c.cart_id = ? AND o.status = 'PENDING' AND o.stock_state = 'RESERVE_SENT'", cart)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT store_name, delivery_fee_amount, delivery_fee_currency, items_total FROM orders"))
+                .containsEntry("store_name", "Ben Thanh").containsEntry("delivery_fee_currency", "VND")
+                .hasEntrySatisfying("delivery_fee_amount", fee -> assertThat((java.math.BigDecimal) fee)
+                        .isEqualByComparingTo("25000"))
+                .hasEntrySatisfying("items_total", total -> assertThat((java.math.BigDecimal) total)
+                        .isEqualByComparingTo("25000"));
         List<WalSlot.Change> changes = wal.changes();
         assertThat(outbox(changes, "CheckoutRejected", "CheckoutPlaced")).isEmpty();
         List<JsonNode> reserves = outbox(changes, "ReserveStock");
@@ -154,6 +168,28 @@ class PlaceCheckoutConsumerIT extends PostgresIT {
         // A copy while PENDING: nothing new written or sent.
         consume(cart, message(cart, "TS-M")); // new eventId, same content
         assertThat(count("SELECT count(*) FROM orders")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("30,000 was shown, it is 25,000 now → DELIVERY_FEE_CHANGED with 25,000; a copy after a new price gets the same answer")
+    void feeChanged() throws Exception {
+        jdbc.update("UPDATE delivery_quotes SET fee = 30000");
+        UUID cart = UUID.randomUUID();
+        String value = message(cart, "TS-M");
+        consume(cart, value);
+        jdbc.update("UPDATE delivery_quotes SET fee = 25000");
+        consume(cart, value.replaceFirst("\"eventId\":\"[0-9a-f-]+\"", "\"eventId\":\"" + UUID.randomUUID() + "\""));
+
+        assertThat(count("SELECT count(*) FROM orders")).isZero();
+        assertThat(jdbc.queryForObject("SELECT reasons->0->'deliveryFee'->>'amount' FROM checkouts WHERE cart_id = ?",
+                String.class, cart)).isEqualTo("25000");
+        List<JsonNode> replies = replies();
+        assertThat(replies).hasSize(2).allSatisfy(r -> {
+            assertThat(ContractSchemaFiles.validate("CheckoutRejected", r)).isEmpty();
+            assertThat(r.get("reasons").toString()).contains("\"code\":\"DELIVERY_FEE_CHANGED\"")
+                    .contains("\"amount\":25000");
+        });
+        assertThat(replies.get(1).get("reasons")).isEqualTo(replies.get(0).get("reasons"));
     }
 
     @Test

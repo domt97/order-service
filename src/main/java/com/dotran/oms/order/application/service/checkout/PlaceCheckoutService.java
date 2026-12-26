@@ -8,13 +8,18 @@ import com.dotran.oms.order.application.config.StockSagaProperties;
 import com.dotran.oms.order.application.dto.quote.OrderQuote;
 import com.dotran.oms.order.application.dto.quote.QuoteResult;
 import com.dotran.oms.order.application.event.CheckoutReplyFactory;
+import com.dotran.oms.order.application.metrics.SagaMetrics;
 import com.dotran.oms.order.application.repository.CheckoutRepository;
-import com.dotran.oms.order.application.support.Pause;
+import com.dotran.oms.order.application.repository.DeliveryQuoteRepository.ShownQuote;
+import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.Lookup;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions.PlaceResult;
+import com.dotran.oms.order.application.support.Pause;
 import com.dotran.oms.order.application.usecase.checkout.PlaceCheckoutUseCase;
 import com.dotran.oms.order.domain.enums.CheckoutStatus;
 import com.dotran.oms.order.domain.enums.RejectionCode;
 import com.dotran.oms.order.domain.model.Checkout;
+import com.dotran.oms.order.domain.valueobject.CurrencyRules;
+import com.dotran.oms.order.domain.valueobject.DeliveryFee;
 import com.dotran.oms.order.domain.valueobject.RejectionReason;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,8 +31,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Checkout intake (ADR 0007), pre-reserve part. Order of the steps:
@@ -36,7 +43,8 @@ import java.util.UUID;
  *       → CONTENT_MISMATCH; a key stored as EXPIRED answers EXPIRED whatever the content;</li>
  *   <li>contract rules → INVALID_REQUEST;</li>
  *   <li>no row and requestedAt older than the STALE window → STALE;</li>
- *   <li>one order-quote per store (outside any transaction, within the quote budget) → BR-ORD-02 reasons;</li>
+ *   <li>one order-quote per store, then the delivery partner (outside any transaction, within the quote budget) →
+ *       BR-ORD-02 reasons, and DELIVERY_FEE_CHANGED unless the fee is the one the customer was shown (BR-PRC-03);</li>
  *   <li>any reason → the row and its CheckoutRejected in one transaction; a lost insert re-reads the key;</li>
  *   <li>no reason → placement: the PENDING checkout, one order per store and one ReserveStock each, then the daily
  *       slots, in one transaction; a capped store → REJECTED with DAILY_CAP_REACHED; a lost insert re-reads the key.
@@ -58,9 +66,11 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
     private final CheckoutTransactions transactions;
     private final PlaceCheckoutValidator validator;
     private final QuoteReasonMapper quoteReasonMapper;
+    private final DeliveryFeeCheck deliveryFeeCheck;
     private final OrderQuoteClient orderQuoteClient;
     private final CheckoutReplyFactory replies;
     private final PlacementPlanner planner;
+    private final SagaMetrics metrics;
     private final CheckoutProperties properties;
     private final StockSagaProperties stockProperties;
     private final Clock clock;
@@ -71,9 +81,9 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
         Instant now = clock.instant();
         String hash = ContentHash.of(cmd);
 
-        Optional<Checkout> existing = checkoutRepository.findByKey(cmd.cartId(), cmd.cartVersion(), cmd.customerId());
-        if (existing.isPresent()) {
-            return resolveExisting(existing.get(), cmd, hash);
+        Lookup lookup = transactions.lookup(cmd.cartId(), cmd.cartVersion(), cmd.customerId(), quoteIds(cmd));
+        if (lookup.checkout().isPresent()) {
+            return resolveExisting(lookup.checkout().get(), cmd, hash);
         }
 
         List<RejectionReason> reasons = validator.validate(cmd, now);
@@ -83,11 +93,11 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
             reasons = List.of(RejectionReason.checkout(RejectionCode.STALE));
         }
         if (reasons.isEmpty()) {
-            Quoted quoted = quoteAll(cmd);
+            Quoted quoted = quoteAll(cmd, lookup.shown());
             reasons = quoted.reasons();
             if (reasons.isEmpty()) {
                 try {
-                    return startPlacement(cmd, hash, quoted.quotes(), now);
+                    return startPlacement(cmd, hash, quoted, now);
                 } catch (DailyCapReached e) {
                     reasons = e.storeIds().stream()
                             .map(store -> RejectionReason.store(RejectionCode.DAILY_CAP_REACHED, store)).toList();
@@ -98,6 +108,7 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
         Checkout candidate = Checkout.rejected(status, cmd.customerId(), cmd.cartId(), cmd.cartVersion(), hash,
                 reasons, cmd.eventId(), cmd.requestedAt(), now);
         if (transactions.storeOutcome(candidate, replies.rejected(cmd, candidate.id(), candidate.reasons(), now))) {
+            candidate.reasons().stream().map(RejectionReason::code).distinct().forEach(metrics::rejected);
             log.info("Checkout rejected: cartId={} cartVersion={} checkoutId={} status={} codes={}",
                     cmd.cartId().getValue(), cmd.cartVersion(), candidate.id().getValue(), status,
                     candidate.reasons().stream().map(r -> r.code().name()).distinct().toList());
@@ -109,11 +120,22 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
                 .orElseGet(() -> contentMismatch(cmd));
     }
 
-    private PlaceCheckoutOutcome startPlacement(PlaceCheckoutCmd cmd, String hash, Map<UUID, OrderQuote> quotes,
-                                                Instant now) {
+    /**
+     * The command is not validated yet: a shape the validator refuses gives fewer or no ids here, never an exception, which
+     * would dead-letter a command that must be answered INVALID_REQUEST.
+     */
+    private static Set<UUID> quoteIds(PlaceCheckoutCmd cmd) {
+        if (cmd.stores() == null || cmd.stores().size() > PlaceCheckoutValidator.MAX_STORES) {
+            return Set.of();
+        }
+        return cmd.stores().stream().filter(Objects::nonNull).map(PlaceCheckoutCmd.Store::quoteId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+    }
+
+    private PlaceCheckoutOutcome startPlacement(PlaceCheckoutCmd cmd, String hash, Quoted quoted, Instant now) {
         Checkout pending = Checkout.pending(cmd.customerId(), cmd.cartId(), cmd.cartVersion(), hash, cmd.eventId(),
                 cmd.requestedAt(), now, now.plus(stockProperties.reserveTimeout()));
-        PlaceResult result = transactions.place(planner.plan(pending, cmd, quotes, now), now);
+        PlaceResult result = transactions.place(planner.plan(pending, cmd, quoted.quotes(), quoted.fees(), now), now);
         if (result == PlaceResult.PLACEMENT_STARTED) {
             log.info("Checkout placement started: cartId={} cartVersion={} checkoutId={} stores={}",
                     cmd.cartId().getValue(), cmd.cartVersion(), pending.id().getValue(), cmd.stores().size());
@@ -154,11 +176,12 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
         return PlaceCheckoutOutcome.CONTENT_MISMATCH;
     }
 
-    /** Every store's reasons, and the quotes that answered Ok (placement snapshots them). */
-    private Quoted quoteAll(PlaceCheckoutCmd cmd) {
+    /** Every store's reasons, and the quotes that answered Ok with their delivery fees (placement snapshots both). */
+    private Quoted quoteAll(PlaceCheckoutCmd cmd, List<ShownQuote> shown) {
         Instant deadline = clock.instant().plus(properties.quoteBudget());
         List<RejectionReason> reasons = new ArrayList<>();
         Map<UUID, OrderQuote> quotes = new HashMap<>();
+        Map<UUID, DeliveryFee> fees = new HashMap<>();
         for (PlaceCheckoutCmd.Store store : cmd.stores()) {
             QuoteResult result = quote(store, deadline);
             if (result instanceof QuoteResult.NotFound) {
@@ -174,10 +197,32 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
             }
             if (result instanceof QuoteResult.Ok ok) {
                 quotes.put(store.storeId(), ok.quote());
+                DeliveryFeeCheck.Result fee = deliveryFee(cmd, store, ok.quote(), shown, deadline);
+                if (fee.fee() != null) {
+                    fees.put(store.storeId(), fee.fee());
+                }
+                if (fee.reason() != null) {
+                    reasons.add(fee.reason());
+                }
             }
             reasons.addAll(quoteReasonMapper.reasons(store, result));
         }
-        return new Quoted(RejectionReason.normalise(reasons), quotes);
+        return new Quoted(RejectionReason.normalise(reasons), quotes, fees);
+    }
+
+    /** The fee, or why there is none. Neither for a store without a usable currency: its lines carry the reason already. */
+    private DeliveryFeeCheck.Result deliveryFee(PlaceCheckoutCmd cmd, PlaceCheckoutCmd.Store store, OrderQuote quote,
+                                                List<ShownQuote> shown, Instant deadline) {
+        if (CurrencyRules.minorUnits(quote.storeCurrency()).isEmpty()) {
+            return new DeliveryFeeCheck.Result(null, null);
+        }
+        Duration left = left(deadline);
+        if (left.compareTo(MIN_CALL_TIME) < 0) {
+            log.warn("No time left to ask the delivery partner: storeId={}; STORE_UNAVAILABLE", store.storeId());
+            return new DeliveryFeeCheck.Result(null,
+                    RejectionReason.store(RejectionCode.STORE_UNAVAILABLE, store.storeId()));
+        }
+        return deliveryFeeCheck.check(cmd, store, quote, shown, left);
     }
 
     /**
@@ -206,6 +251,6 @@ public class PlaceCheckoutService implements PlaceCheckoutUseCase {
         return Duration.between(clock.instant(), deadline);
     }
 
-    private record Quoted(List<RejectionReason> reasons, Map<UUID, OrderQuote> quotes) {
+    private record Quoted(List<RejectionReason> reasons, Map<UUID, OrderQuote> quotes, Map<UUID, DeliveryFee> fees) {
     }
 }

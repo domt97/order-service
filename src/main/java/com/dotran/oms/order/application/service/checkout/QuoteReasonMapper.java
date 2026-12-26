@@ -23,7 +23,7 @@ import java.util.stream.Collectors;
  * Turns one store's order quote into rejection reasons (BR-ORD-02; the order-quote mapping decided 2026-11-15 in
  * integration.md; D3 and D4 decided 2026-11-16). Also refuses what placement cannot snapshot (decided 2026-11-21:
  * D4 store code, D7 currency, Q1 price): a passing quote always yields complete orders. The daily cap is taken in the
- * placement transaction; the delivery fee comes with delivery quotes (D2).
+ * placement transaction; the delivery fee is checked by {@link DeliveryFeeCheck}.
  */
 @Component
 @Slf4j

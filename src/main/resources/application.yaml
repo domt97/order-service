@@ -105,14 +105,14 @@ app:
         clients: [cart-service]
   kafka:
     place-checkout:
-      # Off until the go-live gates ship (D1: cancel, delivery quotes, cart-service's checkout, customer identity
+      # Off until the go-live gates ship (D1: cancel, cart-service's checkout, customer identity
       # (open question 58); acceptance and store-staff identity are built): an accepted order holds its stock sold and
       # nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
-      # record = lookup (Hikari wait 20 s + 15 s) + quoting <= quote-budget (20 s) + placement transaction (20 s wait +
+      # record = lookup (Hikari wait 20 s + 5 s + 15 s) + quoting <= quote-budget (20 s) + placement transaction (20 s wait +
       # 10 s + 15 s) + DailyCapReached -> outcome transaction (20 s + 5 s + 15 s) + re-read after a lost insert (20 s +
-      # 15 s) + CheckoutPlaced or CONTENT_MISMATCH transaction (20 s + 5 s + 15 s) = 215 s, + 60 s backoff = 275 s
+      # 15 s) + CheckoutPlaced or CONTENT_MISMATCH transaction (20 s + 5 s + 15 s) = 220 s, + 60 s backoff = 280 s
       # < max.poll.interval.ms (300 s). Re-check when one changes.
       enabled: ${PLACE_CHECKOUT_ENABLED:false}
     stock-replies:
@@ -136,7 +136,7 @@ app:
     stale-after: ${CHECKOUT_STALE_AFTER:PT10M}
     # requestedAt later than now + clock-skew -> INVALID_REQUEST.
     clock-skew: ${CHECKOUT_CLOCK_SKEW:PT30S}
-    # Time for all order-quote calls of one command; a store not answered within it -> STORE_UNAVAILABLE.
+    # Time for all order-quote and delivery partner calls of one command; a store not answered within it -> STORE_UNAVAILABLE.
     # A busy stores-service (503 ORDER_QUOTE_BUSY) is asked again every second within it.
     quote-budget: ${CHECKOUT_QUOTE_BUDGET:PT20S}
   delivery-quotes:
@@ -204,9 +204,13 @@ app:
       connect-timeout: PT1S
       # One fetch as a whole, capped by what is left of quote-budget.
       call-timeout: PT2S
-  # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...) and the order id of
-  # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}.
   logging:
+    http:
+      # oms-core's request log prints every query parameter, and an address may be put there by mistake (BR-ORD-15);
+      # AccessLogFilter writes one line per request without them.
+      enabled: false
+    # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...) and the order id of
+    # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}.
     mdc:
       fields:
         orderId: { format: uuid, sources: [path] }
