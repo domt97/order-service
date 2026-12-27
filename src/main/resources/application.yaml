@@ -31,10 +31,11 @@ spring:
     password: ${DB_PASSWORD:postgres}
 
     hikari:
-      # 20: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 4 job threads each hold one
-      # connection at a time, plus the store's REST calls and the delivery quotes (one short transaction each, at most
-      # app.delivery-quotes.max-in-progress) and headroom. Raise it before the delivery quotes are switched on.
-      maximum-pool-size: 20
+      # 30: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 4 job threads each hold one
+      # connection at a time, and up to 10 delivery quotes (app.delivery-quotes.max-in-progress; one short transaction
+      # each). 9 stay for the store's REST calls, by-key/expire and the health check. All pools together must fit
+      # Postgres' max_connections (oms-workspace open question 92).
+      maximum-pool-size: 30
       minimum-idle: 5
       idle-timeout: 30000
       connection-timeout: 20000
@@ -105,9 +106,9 @@ app:
         clients: [cart-service]
   kafka:
     place-checkout:
-      # Off until the go-live gates ship (D1: cancel, cart-service's checkout, customer identity
-      # (open question 58); acceptance and store-staff identity are built): an accepted order holds its stock sold and
-      # nothing can cancel it yet.
+      # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel, the customer's view of
+      # their orders, the delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
+      # password. An accepted order holds its stock sold and nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
       # record = lookup (Hikari wait 20 s + 5 s + 15 s) + quoting <= quote-budget (20 s) + placement transaction (20 s wait +
@@ -149,6 +150,7 @@ app:
     permits: ${DELIVERY_QUOTES_PERMITS:1}
     # Requests at once on this instance; one more -> 503 DELIVERY_QUOTES_BUSY. Far below Tomcat's 200 threads: the
     # stores' accept and reject must always find one (an order is rejected after 5 minutes without an answer).
+    # Part of the sum at spring.datasource.hikari.maximum-pool-size: raise both together.
     max-in-progress: ${DELIVERY_QUOTES_MAX_IN_PROGRESS:10}
     # How long a fee that was shown counts at placement.
     valid-for: ${DELIVERY_QUOTES_VALID_FOR:PT24H}

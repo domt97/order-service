@@ -12,8 +12,9 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 ## Owns
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
-(Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built:
-cancel, cart-service's checkout, customer identity (open question 58)), checks every store
+(Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built;
+missing: cancel, the customer's view of their orders, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
+forgot password (ADR 0007, ADR 0011 part B)), checks every store
 with stores-service's internal `order-quote` and its delivery fee with the partner, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
 checkout, one order per store (lines, delivery snapshot and fee, the store's name), one `ReserveStock` per order and one daily slot per store, in
@@ -392,10 +393,11 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
   `CONTENT_MISMATCH`. It also refuses `_` when the last stock reply gives the order its number: the reply ends in the DLT
   and the checkout in `RESERVE_TIMEOUT`. A rollback below V8 needs PlaceCheckout off and no PENDING checkout left.
 - **`by-key/expire` is called only when every instance is on V9 code**: older code cannot read an EXPIRED row (no content hash), so its
-  PlaceCheckout for that key fails and ends in the DLT. cart-service's expiry job is switched on after that; a rollback below V9 needs the
+  PlaceCheckout for that key fails and ends in the DLT. cart-service with its job (on by default) is deployed after that; a rollback below V9 needs the
   job off first, and no PlaceCheckout still to come for an expired key.
 - **PlaceCheckout and the delivery quotes are switched on only when every instance is on V11 code**: older code places an order without looking at the fee.
-  Switch on in this order: the PlaceCheckout listener, the quotes, cart-service's checkout; off in the reverse order. With the quotes off and the listener on,
+  Switch on in this order: the PlaceCheckout listener, the quotes, cart-service's checkout; off in the reverse order, the listener only
+  once no cart is `CHECKING_OUT` (ADR 0011, *Switches*). With the quotes off and the listener on,
   every checkout without an older quote is refused with `DELIVERY_FEE_CHANGED`. Before a rollback below V11 switch all three off, in that order.
 - **Every connection to the database sets `logServerErrorDetail=false`** (BR-ORD-15): pgjdbc otherwise puts the
   server's `Failing row contains (…)` and a failed batch entry's SQL with its values (name, phone, address) into the
