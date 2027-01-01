@@ -196,6 +196,7 @@ public abstract class PostgresIT {
             com.dotran.oms.order.application.service.checkout.ExpireCheckoutService.class,
             com.dotran.oms.order.infrastructure.metrics.MicrometerCheckoutMetrics.class,
             com.dotran.oms.order.application.service.order.StoreOrderQueryService.class,
+            com.dotran.oms.order.application.service.order.CustomerOrderQueryService.class,
             com.dotran.oms.order.application.service.order.AcceptOrderService.class,
             com.dotran.oms.order.application.service.order.RejectOrderService.class,
             com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class,

@@ -46,6 +46,7 @@ class StoreOrderCursorCodecTest {
         assertThat(StoreOrderCursorCodec.decode(b64("PLACED|yesterday|" + id))).isEmpty();
         assertThat(StoreOrderCursorCodec.decode(b64("PLACED|2026-11-26T10:00:00Z|1-2-3-4-5"))).isEmpty();
         assertThat(StoreOrderCursorCodec.decode(b64("PLACED|2026-11-26T10:00:00Z|" + id + "|x"))).isEmpty();
+        assertThat(StoreOrderCursorCodec.decode(b64("PLACED|+1000000000-12-31T23:59:59Z|" + id))).as("no time of the database").isEmpty();
         assertThat(StoreOrderCursorCodec.decode("A".repeat(201))).isEmpty();
     }
 }

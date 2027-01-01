@@ -33,7 +33,7 @@ class FlywayMigrationIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("V1 to V11 applied into schema orders, with its history table")
+    @DisplayName("V1 to V12 applied into schema orders, with its history table")
     void schemaAndHistoryInOrders() {
         assertThat(count("SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'orders'")).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM information_schema.tables "
@@ -41,8 +41,8 @@ class FlywayMigrationIT extends PostgresIT {
                 + "'orders', 'order_lines', 'store_day_counters', 'order_transitions', 'store_access', 'delivery_quotes')"))
                 .isEqualTo(9);
         assertThat(count("SELECT count(*) FROM orders.flyway_schema_history "
-                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11') AND success"))
-                .isEqualTo(11);
+                + "WHERE version IN ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12') AND success"))
+                .isEqualTo(12);
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo("orders");
     }
 

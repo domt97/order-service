@@ -216,6 +216,10 @@ class StockReplyConsumersIT extends PostgresIT {
             assertThat(o.payload().get("reason").asText()).isEqualTo("STOCK_NOT_CONFIRMED");
         });
         assertThat(checkoutStatus()).isEqualTo("PLACED"); // the checkout stays placed; only B is cancelled
+        // what the customer sees of it (V12): the time of the history row, and why
+        assertThat(count("SELECT count(*) FROM orders o JOIN order_transitions t ON t.order_id = o.id AND t.to_status = "
+                + "'CANCELLED' WHERE o.id = ? AND o.cancelled_at = t.at AND o.cancel_reason = 'STOCK_NOT_CONFIRMED'",
+                placed.order(storeB).id().getValue())).isEqualTo(1);
     }
 
     @Test

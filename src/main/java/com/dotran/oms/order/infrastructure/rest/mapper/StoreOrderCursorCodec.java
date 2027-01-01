@@ -4,7 +4,6 @@ import com.dotran.oms.order.application.dto.order.StoreOrderCursor;
 import com.dotran.oms.order.application.dto.order.StoreOrderList;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,7 +41,7 @@ public final class StoreOrderCursorCodec {
             if (!id.toString().equals(parts[2])) {
                 return Optional.empty();
             }
-            return Optional.of(new StoreOrderCursor(StoreOrderList.valueOf(parts[0]), Instant.parse(parts[1]), id));
+            return Optional.of(new StoreOrderCursor(StoreOrderList.valueOf(parts[0]), CursorTime.parse(parts[1]), id));
         } catch (RuntimeException e) {
             return Optional.empty();
         }

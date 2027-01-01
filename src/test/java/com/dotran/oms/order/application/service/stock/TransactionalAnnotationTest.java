@@ -51,10 +51,13 @@ class TransactionalAnnotationTest {
     }
 
     @Test
-    @DisplayName("store REST: reads read-only and writes 5 s; the shared reject needs the caller's transaction")
+    @DisplayName("store and customer REST: reads read-only and writes 5 s; the shared reject needs the caller's transaction")
     void storeBoundaries() throws Exception {
         Class<?> query = com.dotran.oms.order.application.service.order.StoreOrderQueryService.class;
+        Class<?> own = com.dotran.oms.order.application.service.order.CustomerOrderQueryService.class;
         for (Method m : new Method[]{
+                own.getMethod("list", com.dotran.oms.order.application.command.order.ListCustomerOrdersCmd.class),
+                own.getMethod("get", com.dotran.oms.core.domain.id.CustomerId.class, com.dotran.oms.core.domain.id.OrderId.class),
                 query.getMethod("list", com.dotran.oms.order.application.command.order.ListStoreOrdersCmd.class),
                 query.getMethod("get", com.dotran.oms.order.application.command.order.StoreOrderRef.class,
                         com.dotran.oms.core.domain.id.UserId.class)}) {
