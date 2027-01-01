@@ -13,7 +13,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built;
-missing: cancel, the customer's view of their orders, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
+missing: cancel, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
 forgot password (ADR 0007, ADR 0011 part B)), checks every store
 with stores-service's internal `order-quote` and its delivery fee with the partner, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
@@ -23,7 +23,7 @@ saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
 staff accept or reject it over REST, and a job rejects it after the 5-minute window. Four jobs: reserve timeout, the
 re-send of open Confirm/Release, the accept deadline, the delivery quote purge. Customers ask for the delivery fee per store before the checkout
-(**off by default**, `app.delivery-quotes.enabled`). cart-service ends its wait for an unanswered checkout with the
+(**off by default**, `app.delivery-quotes.enabled`), and read their own orders (*Customer orders*). cart-service ends its wait for an unanswered checkout with the
 internal `by-key/expire` (*Checkout expiry*). Planned: cancel, booking
 the delivery with the partner, COD reconciliation.
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
@@ -34,7 +34,7 @@ V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), th
 `orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
 `order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09), `checkouts.content_hash` and `causation_id`
 nullable for EXPIRED only (V9, `ck_checkouts_content`), `delivery_quotes` (V10), `orders.store_name` and the CHECK
-on its fee (V11; both are null on older orders). Port
+on its fee (V11; both are null on older orders), `orders.cancelled_at` and `cancel_reason` (V12). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
@@ -174,6 +174,16 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
 - **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
+### Customer orders (`CustomerOrderQueryService`, BR-FUL-02, BR-ORD-16)
+- `GET /v1/order/me/orders` (`pageSize` 1..20, default 10, opaque `after`; newest first by `placed_at`, `id`) and
+  `GET /v1/order/me/orders/{orderId}`. The customer is the token's `sub`, in every WHERE; another customer's order is the 404 of a
+  missing one. Only placed orders (`placed_at IS NOT NULL`): one still being checked or refused belongs to its checkout.
+- List and order carry `customerId`, so that the web can drop an answer that belongs to another sign-in.
+- Delivery data only on the single order (`CustomerOrderView.delivery` is null in the list, whose SQL selects no delivery
+  column). `total` = items + fee, null on orders from before fees were kept.
+- `reason` is the `StoreRejectReason` or `CancelReason` code. `cancelled_at` and `cancel_reason` (V12) are written with every
+  move to CANCELLED; an order cancelled by an older instance has neither: the view answers its `release_reason` and no time.
+
 ### Security and store access (ADR 0008)
 - **Spring Security** through oms-core (`infrastructure/security/SecurityConfig`, `oms.security` in
   `application.yaml`): `/v1` and `/internal` **ENFORCE**, no anonymous, authenticated or role paths. An
@@ -284,7 +294,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V11`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V12`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -304,6 +314,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   access; it does not prove the guard runs: the service tests and `StoreOrderTenancyIT` do),
   `CheckoutExpiryInternalControllerTest` (`by-key/expire` with the committed client list: 401, 403, every 400 without an echo, the
   JSON, 503),
+  `CustomerOrderControllerTest` (whose orders, 401, 403, every 400 without an echo, no delivery data or note in a log line at TRACE),
   `DeliveryQuoteControllerTest` and `DeliveryQuoteLoggingTest` (no address in an answer or, at TRACE, in a log line; none from the query string), `JsonBodyFilterTest` (type and size),
   `DeliveryFeeCheckTest` (which shown fee counts: age, owner, amount), `QuoteDeliveryServiceTest`,
   `DeliveryPartnerConfigTest` (no start without a partner),
@@ -324,7 +335,8 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
   before the EXPLAIN),
   `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9, V10 and V11 CHECKs), `FlywayV5MigrationIT` (V5
-  on a V4 database in a scratch schema: backfill, validation, rollback on a broken row). Transactions: `CheckoutTransactionIT`,
+  on a V4 database in a scratch schema: backfill, validation, rollback on a broken row), `FlywayV12MigrationIT` (the same for V12 on a V11
+  database), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
   one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
@@ -379,8 +391,8 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
   the five reply DLTs): `false` only for a local run without Kafka.
 - **Never log the delivery data or a line's note** (BR-ORD-15, BR-CRT-09). The decoder's mapper has `INCLUDE_SOURCE_IN_LOCATION` off and the DLT
   line of a parse error carries exception classes and position only; keep both. `PlaceCheckoutMessage.Delivery` /
-  `Address` and their `PlaceCheckoutCmd` twins redact `toString`, as does `DeliverySnapshot`; the five records with a
-  `note` (`PlaceCheckoutMessage.Line`, `PlaceCheckoutCmd.Line`, `OrderLine`, `StoreOrderView.Line`,
+  `Address` and their `PlaceCheckoutCmd` twins redact `toString`, as does `DeliverySnapshot`; the seven records with a
+  `note` (`PlaceCheckoutMessage.Line`, `PlaceCheckoutCmd.Line`, `OrderLine`, `StoreOrderView.Line`, `CustomerOrderView.Line`, `CustomerOrderResponse.Line`,
   `StoreOrderResponse.Line`) print `note=[redacted]`. The producer listener bean (`KafkaErrorHandlingConfig`) logs a
   failed DLT send without the record. Neither goes into an event or a command to another service.
 - **A request body with an address must not reach a log** (BR-ORD-15): oms-core's request log, which

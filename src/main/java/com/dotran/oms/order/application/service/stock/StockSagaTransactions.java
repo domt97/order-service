@@ -20,6 +20,7 @@ import com.dotran.oms.order.application.service.stock.StockSagaFailure.CheckoutR
 import com.dotran.oms.order.application.service.stock.StockSagaFailure.OrderRef;
 import com.dotran.oms.order.application.usecase.stock.HandleStockReplyUseCase.Outcome;
 import com.dotran.oms.order.domain.enums.CheckoutStatus;
+import com.dotran.oms.order.domain.enums.CancelReason;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.model.Checkout;
@@ -337,7 +338,8 @@ public class StockSagaTransactions {
     private boolean confirmationFailed(Order order, StockReplyCmd reply, Instant now) {
         boolean moved = move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
                 StockState.RELEASE_SENT, now, b -> b.stockDueAt(now.plus(properties.resendInitial()))
-                        .releaseRestock(true).releaseReason(STOCK_NOT_CONFIRMED).reason(STOCK_NOT_CONFIRMED));
+                        .releaseRestock(true).releaseReason(STOCK_NOT_CONFIRMED).reason(STOCK_NOT_CONFIRMED)
+                        .cancelledAt(now).cancelReason(CancelReason.STOCK_NOT_CONFIRMED));
         if (moved) {
             // Confirm is all or nothing: no line is CONFIRMED, so restock = true changes nothing on inventory's side.
             giveBack(order);

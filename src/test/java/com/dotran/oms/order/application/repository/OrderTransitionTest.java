@@ -71,4 +71,20 @@ class OrderTransitionTest {
         assertThat(base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED, StockState.CONFIRMED)
                 .actor("STORE").build().actorUserId()).isNull();
     }
+
+    @Test
+    @DisplayName("cancelledAt and cancelReason go together, and only with a move to CANCELLED")
+    void cancelled() {
+        Instant now = Instant.now();
+        var reason = com.dotran.oms.order.domain.enums.CancelReason.STOCK_NOT_CONFIRMED;
+        assertThatCode(() -> base(OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
+                StockState.CONFIRM_SENT).cancelledAt(now).cancelReason(reason).build()).doesNotThrowAnyException();
+        assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
+                StockState.CONFIRM_SENT).cancelledAt(now).build()).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
+                StockState.CONFIRM_SENT).cancelReason(reason).build()).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> base(OrderStatus.PLACED, StockState.CONFIRMED, OrderStatus.ACCEPTED,
+                StockState.CONFIRMED).cancelledAt(now).cancelReason(reason).build())
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

@@ -33,7 +33,7 @@ spring:
     hikari:
       # 30: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 4 job threads each hold one
       # connection at a time, and up to 10 delivery quotes (app.delivery-quotes.max-in-progress; one short transaction
-      # each). 9 stay for the store's REST calls, by-key/expire and the health check. All pools together must fit
+      # each). 9 stay for the store's and the customer's REST calls, by-key/expire and the health check. All pools together must fit
       # Postgres' max_connections (oms-workspace open question 92).
       maximum-pool-size: 30
       minimum-idle: 5
@@ -106,8 +106,8 @@ app:
         clients: [cart-service]
   kafka:
     place-checkout:
-      # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel, the customer's view of
-      # their orders, the delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
+      # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel, the
+      # delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
       # password. An accepted order holds its stock sold and nothing can cancel it yet.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
@@ -212,7 +212,7 @@ app:
       # AccessLogFilter writes one line per request without them.
       enabled: false
     # MDC request fields: the oms-core defaults (merchantId, storeId, productId, ...) and the order id of
-    # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}.
+    # /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId} and /v1/order/me/orders/{orderId}.
     mdc:
       fields:
         orderId: { format: uuid, sources: [path] }
