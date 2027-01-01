@@ -319,6 +319,9 @@ public class StockSagaTransactions {
      * stays). Nothing goes to inventory either way: the stock was confirmed at placement.
      */
     private boolean confirmed(Order order, Instant now) {
+        if (order.status() == OrderStatus.CANCELLED) {
+            return releaseCancelled(order, now);
+        }
         if (!order.acceptance().autoAccept()) {
             return move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.PLACED, StockState.CONFIRMED,
                     now, b -> b.confirmedAt(now).acceptDueAt(now.plus(acceptance.window())));
@@ -336,6 +339,14 @@ public class StockSagaTransactions {
 
     /** BR-ORD-16: stock not confirmed → the order is cancelled, its slot given back and its lines released. */
     private boolean confirmationFailed(Order order, StockReplyCmd reply, Instant now) {
+        if (order.status() == OrderStatus.CANCELLED) {
+            boolean released = releaseCancelled(order, now);
+            if (released) {
+                log.info("Stock not confirmed ({}): orderId={} was cancelled by the customer before",
+                        LogSanitizer.escape(String.valueOf(reply.failureReason())), order.id().getValue());
+            }
+            return released;
+        }
         boolean moved = move(order, OrderStatus.PLACED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
                 StockState.RELEASE_SENT, now, b -> b.stockDueAt(now.plus(properties.resendInitial()))
                         .releaseRestock(true).releaseReason(STOCK_NOT_CONFIRMED).reason(STOCK_NOT_CONFIRMED)
@@ -347,6 +358,22 @@ public class StockSagaTransactions {
             log.warn("Stock not confirmed ({}): orderId={} cancelled and released",
                     LogSanitizer.escape(String.valueOf(reply.failureReason())),
                     order.id().getValue());
+        }
+        return moved;
+    }
+
+    /**
+     * Inventory answered the Confirm of an order its customer had cancelled meanwhile (BR-ORD-09): its lines are released,
+     * whatever the answer was. Status, slot, {@code cancelled_at} and reason were settled by the cancel; the store never
+     * sees the order ({@code confirmed_at} stays null). False in any other stock state: a repeated or late answer.
+     */
+    private boolean releaseCancelled(Order order, Instant now) {
+        String reason = CancelReason.CUSTOMER_CANCELLED.name();
+        boolean moved = move(order, OrderStatus.CANCELLED, StockState.CONFIRM_SENT, OrderStatus.CANCELLED,
+                StockState.RELEASE_SENT, now, b -> b.stockDueAt(now.plus(properties.resendInitial()))
+                        .releaseRestock(true).releaseReason(reason));
+        if (moved) {
+            outbox.saveAll(List.of(commands.release(order, true, reason, now)));
         }
         return moved;
     }

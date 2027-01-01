@@ -9,6 +9,7 @@ import com.dotran.oms.order.application.repository.OrderTransition;
 import com.dotran.oms.order.application.repository.OutboxEventRepository;
 import com.dotran.oms.order.application.repository.StoreDayCounterRepository;
 import com.dotran.oms.order.application.repository.TransactionTimeoutRepository;
+import com.dotran.oms.order.domain.enums.CancelReason;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
@@ -29,8 +30,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The write side of the store's decisions: the reject shared by staff and the deadline job (one code path), and the
- * job's per-order transaction. Lock
+ * The write side of the decisions on a placed order: the reject shared by staff and the deadline job (one code path), the
+ * job's per-order transaction, and the customer's cancel. Lock
  * order (ADR 0007): the caller locked the one order row; this takes one daily counter after it and never the checkout,
  * so it cannot close a cycle with the reply handlers (checkout → orders → counters).
  */
@@ -48,6 +49,7 @@ public class OrderDecisionTransactions {
 
     static final String STORE = "STORE";
     static final String SYSTEM = "SYSTEM";
+    static final String CUSTOMER = "CUSTOMER";
     static final String STORE_REJECTED = "STORE_REJECTED";
     static final String ACCEPT_TIMEOUT = "ACCEPT_TIMEOUT";
 
@@ -117,14 +119,53 @@ public class OrderDecisionTransactions {
         if (!moved) {
             throw new IllegalStateException("Locked order not PLACED/CONFIRMED: orderId=" + locked.id().getValue());
         }
+        giveBack(locked);
+        outbox.saveAll(List.of(commands.release(locked, true, releaseReason, now)));
+        metrics.storeRejected(actor, reason);
+        log.info("Order rejected: orderId={} merchantId={} storeId={} actor={} reason={}", locked.id().getValue(),
+                locked.merchantId().getValue(), locked.storeId().getValue(), actor, reason);
+    }
+
+    /**
+     * PLACED → CANCELLED for an order the caller locked (BR-ORD-09), the store's daily slot back. {@code decided_at} stays
+     * null: it is the store's decision. What happens to the stock depends on inventory's answer to the Confirm:
+     * <ul>
+     *   <li>CONFIRMED: one Release with restock = true now, which the re-send job repeats until inventory answers.</li>
+     *   <li>CONFIRM_SENT, not answered yet: the stock state and its due time stay and nothing is sent. A Release now could
+     *       overtake the Confirm. The answer, which the re-send job keeps asking for, brings the Release
+     *       ({@code StockSagaTransactions}).</li>
+     * </ul>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancel(Order locked, Instant now) {
+        boolean confirmed = locked.stockState() == StockState.CONFIRMED;
+        String reason = CancelReason.CUSTOMER_CANCELLED.name();
+        OrderTransition.OrderTransitionBuilder t = OrderTransition.builder()
+                .orderId(locked.id()).merchantId(locked.merchantId()).checkoutId(locked.checkoutId())
+                .fromStatus(OrderStatus.PLACED).fromStock(confirmed ? StockState.CONFIRMED : StockState.CONFIRM_SENT)
+                .toStatus(OrderStatus.CANCELLED).toStock(confirmed ? StockState.RELEASE_SENT : StockState.CONFIRM_SENT)
+                .now(now).cancelledAt(now).cancelReason(CancelReason.CUSTOMER_CANCELLED).actor(CUSTOMER).reason(reason);
+        if (confirmed) {
+            t.stockDueAt(now.plus(properties.resendInitial())).releaseRestock(true).releaseReason(reason);
+        }
+        if (!orders.transition(t.build())) {
+            throw new IllegalStateException("Locked order not PLACED with its stock confirmed or being confirmed: orderId="
+                    + locked.id().getValue());
+        }
+        giveBack(locked);
+        if (confirmed) {
+            outbox.saveAll(List.of(commands.release(locked, true, reason, now)));
+        }
+        metrics.customerCancelled(locked.stockState());
+        log.info("Order cancelled: orderId={} merchantId={} storeId={} actor={} stock={}", locked.id().getValue(),
+                locked.merchantId().getValue(), locked.storeId().getValue(), CUSTOMER, locked.stockState());
+    }
+
+    private void giveBack(Order locked) {
         if (!counters.giveBack(locked.storeId(), locked.localDate(), locked.merchantId())) {
             log.error("Daily slot not given back (count 0 or another merchant's row): merchantId={} storeId={} "
                     + "orderId={}", locked.merchantId().getValue(), locked.storeId().getValue(), locked.id().getValue());
             metrics.counterGiveBackMissed();
         }
-        outbox.saveAll(List.of(commands.release(locked, true, releaseReason, now)));
-        metrics.storeRejected(actor, reason);
-        log.info("Order rejected: orderId={} merchantId={} storeId={} actor={} reason={}", locked.id().getValue(),
-                locked.merchantId().getValue(), locked.storeId().getValue(), actor, reason);
     }
 }

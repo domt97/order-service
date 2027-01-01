@@ -64,6 +64,9 @@ class TransactionalAnnotationTest {
             assertThat(m.getAnnotation(Transactional.class).timeout()).as(m.getName()).isEqualTo(5);
             assertThat(m.getAnnotation(Transactional.class).readOnly()).as(m.getName()).isTrue();
         }
+        assertThat(com.dotran.oms.order.application.service.order.CancelOrderService.class
+                .getMethod("cancel", com.dotran.oms.order.application.command.order.CancelOrderCmd.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
         assertThat(com.dotran.oms.order.application.service.order.AcceptOrderService.class
                 .getMethod("accept", com.dotran.oms.order.application.command.order.StoreOrderRef.class,
                         com.dotran.oms.core.domain.id.UserId.class)

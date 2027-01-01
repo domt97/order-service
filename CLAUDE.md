@@ -13,7 +13,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 **Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built;
-missing: cancel, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
+missing: cancel of an accepted order, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
 forgot password (ADR 0007, ADR 0011 part B)), checks every store
 with stores-service's internal `order-quote` and its delivery fee with the partner, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
@@ -23,8 +23,8 @@ saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
 staff accept or reject it over REST, and a job rejects it after the 5-minute window. Four jobs: reserve timeout, the
 re-send of open Confirm/Release, the accept deadline, the delivery quote purge. Customers ask for the delivery fee per store before the checkout
-(**off by default**, `app.delivery-quotes.enabled`), and read their own orders (*Customer orders*). cart-service ends its wait for an unanswered checkout with the
-internal `by-key/expire` (*Checkout expiry*). Planned: cancel, booking
+(**off by default**, `app.delivery-quotes.enabled`), read their own orders and cancel one the store has not accepted (*Customer orders*). cart-service ends its wait for an unanswered checkout with the
+internal `by-key/expire` (*Checkout expiry*). Planned: cancel of an accepted order, booking
 the delivery with the partner, COD reconciliation.
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
 `MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); `StoreAccessGuard` reads it
@@ -116,6 +116,9 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   `STALE_COMMAND` → `RESERVE_TIMEOUT`, `ORDER_CLOSED` → `RESERVE_FAILED`.
 - **ConfirmationFailed (BR-ORD-16)** → CANCELLED/RELEASE_SENT (`STOCK_NOT_CONFIRMED`), slot back, Release; the checkout
   stays PLACED.
+- **Cancelled by the customer before the Confirm was answered** (CANCELLED/CONFIRM_SENT): either answer brings the Release
+  (`releaseCancelled`, `CUSTOMER_CANCELLED`): no accept, no second slot, `confirmed_at` stays null. The re-send job works by stock
+  state, so it asks until inventory answers. An instance without this code ignores the answer; the next one brings it again.
 - **Lock order everywhere**: checkouts → orders (id order) → `store_day_counters` in `StoreOrder.BY_STORE_ID` order
   (the uuid **string**, which is Postgres's uuid order; `UUID.compareTo` is not). Never take counters in order-id order.
 - **Jobs** (`infrastructure/job`, `fixedDelay` 10 s, scheduler pool 4, SKIP LOCKED so instances split the rows):
@@ -171,10 +174,10 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   only on an accepted one. V5 is deployed only when no instance runs pre-V4 code: such an instance's Confirmed update
   fails the first CHECK (not retryable → reply DLT, the confirm re-send tries again). No CHECK names a later status; a seen, undecided CANCELLED order is allowed (cancel, Q-A).
   `Order.acceptCheck` still answers `ACCEPT_WINDOW_CLOSED` for a waiting order without a deadline (fail closed).
-- **Cancel (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
+- **Cancel of an accepted order (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
-### Customer orders (`CustomerOrderQueryService`, BR-FUL-02, BR-ORD-16)
+### Customer orders (`CustomerOrderQueryService`, `CancelOrderService`, BR-FUL-02, BR-ORD-09, BR-ORD-16)
 - `GET /v1/order/me/orders` (`pageSize` 1..20, default 10, opaque `after`; newest first by `placed_at`, `id`) and
   `GET /v1/order/me/orders/{orderId}`. The customer is the token's `sub`, in every WHERE; another customer's order is the 404 of a
   missing one. Only placed orders (`placed_at IS NOT NULL`): one still being checked or refused belongs to its checkout.
@@ -183,6 +186,15 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   column). `total` = items + fee, null on orders from before fees were kept.
 - `reason` is the `StoreRejectReason` or `CancelReason` code. `cancelled_at` and `cancel_reason` (V12) are written with every
   move to CANCELLED; an order cancelled by an older instance has neither: the view answers its `release_reason` and no time.
+- **Cancel**: `POST /v1/order/me/orders/{orderId}/cancel` with `X-Expected-User` (the customer the page shows; 400 without, 409
+  `SIGNED_IN_USER_CHANGED` when another is signed in). The order is locked by id and customer (`lockPlaced`), then `Order.cancelCheck`:
+  PLACED → `OrderDecisionTransactions.cancel`; CANCELLED → 200, nothing written; 409 `ORDER_ACCEPTED` (accepted or later) or
+  `ORDER_REJECTED`. Allowed after the store's deadline too, until the job has rejected the order.
+  Stock CONFIRMED → RELEASE_SENT and one Release (restock); CONFIRM_SENT stays and nothing is sent (*Stock saga*): a Release now could
+  overtake the Confirm. The daily slot goes back at once in both. `decided_at` stays null: it is the store's decision, and
+  `ck_orders_decided_confirmed` refuses it on an order the store never saw. History actor `CUSTOMER`, without a user id.
+  The order row lock serialises it with the store, the deadline job and the replies (`CustomerCancelIT` holds each side open).
+- `canCancel` = PLACED. It is for the page; the cancel decides on the locked row.
 
 ### Security and store access (ADR 0008)
 - **Spring Security** through oms-core (`infrastructure/security/SecurityConfig`, `oms.security` in
@@ -249,7 +261,7 @@ reset by a clean run, not a time window: with the database down each aborted run
 stock stays held); `security.jwks.fetch.failures` > 0 for 2 min (every token refused, 503); a spike of
 `order.security.denied{reason=INVALID_TOKEN}`; `order.access.denied` rising (members whose access has not arrived,
 or a projection that lags). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
-`acceptance.rejected{actor,reason}` show the decisions; `order.access.projection.applied` and `.skipped` (after commit)
+`acceptance.rejected{actor,reason}` show the decisions, `customer.cancelled{stock}` the customers' cancels (CONFIRM_SENT: inventory had not answered yet); `order.access.projection.applied` and `.skipped` (after commit)
 and `.failed{kind=TRANSIENT|CONNECTION|OTHER}` (each failed delivery attempt) show the projection.
 
 ## Layout (`com.dotran.oms.order`)
@@ -314,7 +326,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   access; it does not prove the guard runs: the service tests and `StoreOrderTenancyIT` do),
   `CheckoutExpiryInternalControllerTest` (`by-key/expire` with the committed client list: 401, 403, every 400 without an echo, the
   JSON, 503),
-  `CustomerOrderControllerTest` (whose orders, 401, 403, every 400 without an echo, no delivery data or note in a log line at TRACE),
+  `CustomerOrderControllerTest` (whose orders, the cancel's header and codes, 401, 403, every 400 without an echo, no delivery data or note in a log line at TRACE),
   `DeliveryQuoteControllerTest` and `DeliveryQuoteLoggingTest` (no address in an answer or, at TRACE, in a log line; none from the query string), `JsonBodyFilterTest` (type and size),
   `DeliveryFeeCheckTest` (which shown fee counts: age, owner, amount), `QuoteDeliveryServiceTest`,
   `DeliveryPartnerConfigTest` (no start without a partner),
@@ -339,7 +351,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   database), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
   one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
-  `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`. Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
+  `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`, `CustomerCancelIT` (every state, and each race in both orders with one side held open). Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
   REMOVED, OWNER of another merchant: 404, nothing written; a positive control), `StoreAccessGuardConcurrencyIT` (a
   held `store_access` row does not make the guard wait; a committed REMOVED is refused). Two ports:
   `ManagementPortIT` (the whole application on random ports: actuator only on the management port, the chain runs
@@ -383,7 +395,7 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
   exists: it exists from the first start, before any migration.
 - **The PlaceCheckout listener is off** (`app.kafka.place-checkout.enabled: false`, also gates `PlaceCheckout.DLT`):
   D1, turn it on only for local tests until the go-live gates are built. An accepted order holds its stock sold and
-  nothing can cancel it yet; the app logs a WARN at startup when it is on.
+  nothing can cancel it once the store accepted; the app logs a WARN at startup when it is on.
 - **Store decisions take one order row, then one counter**, and never the checkout: the reply handlers take checkout →
   orders → counters, so there is no cycle. A transaction touches at most one (store, local day) per store
   (`uk_orders_checkout_store`), so store order alone orders the counters.
@@ -407,6 +419,9 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
 - **`by-key/expire` is called only when every instance is on V9 code**: older code cannot read an EXPIRED row (no content hash), so its
   PlaceCheckout for that key fails and ends in the DLT. cart-service with its job (on by default) is deployed after that; a rollback below V9 needs the
   job off first, and no PlaceCheckout still to come for an expired key.
+- **No rollback below the customer's cancel while `SELECT count(*) FROM orders WHERE status = 'CANCELLED' AND stock_state = 'CONFIRM_SENT'`
+  is above 0**: older code ignores inventory's answer for such an order, asks for ever and never releases its stock.
+  Check again after the last new instance has stopped; if it is above 0, start the new version again until it is 0.
 - **PlaceCheckout and the delivery quotes are switched on only when every instance is on V11 code**: older code places an order without looking at the fee.
   Switch on in this order: the PlaceCheckout listener, the quotes, cart-service's checkout; off in the reverse order, the listener only
   once no cart is `CHECKING_OUT` (ADR 0011, *Switches*). With the quotes off and the listener on,

@@ -61,15 +61,16 @@ class EndpointAccessMatrixTest {
         INTERNAL
     }
 
-    private static final Map<String, Access> EXPECTED = new TreeMap<>(Map.of(
-            "POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire", Access.INTERNAL,
-            "POST /v1/order/me/delivery-quotes", Access.CUSTOMER,
-            "GET /v1/order/me/orders", Access.CUSTOMER,
-            "GET /v1/order/me/orders/{orderId}", Access.CUSTOMER,
-            "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders", Access.AUTHENTICATED,
-            "GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}", Access.AUTHENTICATED,
-            "POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/accept", Access.AUTHENTICATED,
-            "POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/reject", Access.AUTHENTICATED));
+    private static final Map<String, Access> EXPECTED = new TreeMap<>(Map.ofEntries(
+            Map.entry("POST /internal/v1/order/customers/{customerId}/checkouts/by-key/expire", Access.INTERNAL),
+            Map.entry("POST /v1/order/me/delivery-quotes", Access.CUSTOMER),
+            Map.entry("GET /v1/order/me/orders", Access.CUSTOMER),
+            Map.entry("GET /v1/order/me/orders/{orderId}", Access.CUSTOMER),
+            Map.entry("POST /v1/order/me/orders/{orderId}/cancel", Access.CUSTOMER),
+            Map.entry("GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders", Access.AUTHENTICATED),
+            Map.entry("GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}", Access.AUTHENTICATED),
+            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/accept", Access.AUTHENTICATED),
+            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/reject", Access.AUTHENTICATED)));
 
     @Autowired private MockMvc mvc;
     @Autowired @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
@@ -81,6 +82,7 @@ class EndpointAccessMatrixTest {
     @MockBean private QuoteDeliveryUseCase quoteDelivery;
     @MockBean private com.dotran.oms.order.application.usecase.order.ListCustomerOrdersUseCase listCustomerOrders;
     @MockBean private com.dotran.oms.order.application.usecase.order.GetCustomerOrderUseCase getCustomerOrder;
+    @MockBean private com.dotran.oms.order.application.usecase.order.CancelOrderUseCase cancelOrder;
 
     @Test
     @DisplayName("every handler of the application's controllers has exactly one decided access")

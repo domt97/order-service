@@ -6,13 +6,17 @@ import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
 import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
+import com.dotran.oms.order.application.command.order.CancelOrderCmd;
 import com.dotran.oms.order.application.command.order.ListCustomerOrdersCmd;
 import com.dotran.oms.order.application.dto.order.CustomerOrderCursor;
 import com.dotran.oms.order.application.dto.order.CustomerOrderPage;
 import com.dotran.oms.order.application.dto.order.CustomerOrderView;
+import com.dotran.oms.order.application.usecase.order.CancelOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetCustomerOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListCustomerOrdersUseCase;
+import com.dotran.oms.order.domain.enums.CustomerCancelCheck;
 import com.dotran.oms.order.domain.enums.OrderStatus;
+import com.dotran.oms.order.domain.exception.CustomerCancelException;
 import com.dotran.oms.order.domain.valueobject.DeliverySnapshot;
 import com.dotran.oms.order.infrastructure.rest.exception.OrderExceptionHandler;
 import com.dotran.oms.order.infrastructure.rest.mapper.CustomerOrderCursorCodec;
@@ -35,6 +39,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -49,6 +54,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -60,7 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, OrderExceptionHandler.class, GlobalExceptionHandler.class, MdcProperties.class,
         RequestLoggingProperties.class})
 @ExtendWith(OutputCaptureExtension.class)
-@DisplayName("GET /v1/order/me/orders and /{orderId}")
+@DisplayName("/v1/order/me/orders, /{orderId} and /{orderId}/cancel")
 class CustomerOrderControllerTest {
 
     private static final String LIST = "/v1/order/me/orders";
@@ -73,6 +79,7 @@ class CustomerOrderControllerTest {
     @Autowired private MockMvc mvc;
     @MockBean private ListCustomerOrdersUseCase listOrders;
     @MockBean private GetCustomerOrderUseCase getOrder;
+    @MockBean private CancelOrderUseCase cancelOrder;
 
     private final LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
 
@@ -109,6 +116,7 @@ class CustomerOrderControllerTest {
                 .andExpect(jsonPath("$.orders[0].id").value(ORDER.toString()))
                 .andExpect(jsonPath("$.orders[0].customerId").value(CUSTOMER.toString()))
                 .andExpect(jsonPath("$.orders[0].status").value("CANCELLED"))
+                .andExpect(jsonPath("$.orders[0].canCancel").value(false))
                 .andExpect(jsonPath("$.orders[0].reason").value("STOCK_NOT_CONFIRMED"))
                 .andExpect(jsonPath("$.orders[0].storeName").value("Ben Thanh"))
                 .andExpect(jsonPath("$.orders[0].total").value(57000))
@@ -171,5 +179,57 @@ class CustomerOrderControllerTest {
         when(listOrders.list(any())).thenThrow(new CannotAcquireLockException("x", new SQLException("x", "55P03")));
         mvc.perform(get(LIST).with(user(CUSTOMER.toString()))).andExpect(status().isServiceUnavailable())
                 .andExpect(header().exists("Retry-After")).andExpect(jsonPath("$.code").value("ORDER_BUSY"));
+    }
+
+    private MvcResult cancel(String expectedUser) throws Exception {
+        var request = post(LIST + "/" + ORDER + "/cancel").with(user(CUSTOMER.toString()));
+        return mvc.perform(expectedUser == null ? request : request.header("X-Expected-User", expectedUser)).andReturn();
+    }
+
+    @Test
+    @DisplayName("cancel: the token's customer, the page's and the order reach the use case; the whole order comes back")
+    void cancels() throws Exception {
+        when(cancelOrder.cancel(any())).thenReturn(view(TO));
+        MvcResult answer = cancel(CUSTOMER.toString());
+        assertThat(answer.getResponse().getStatus()).isEqualTo(200);
+        assertThat(answer.getResponse().getContentAsString()).contains("\"status\":\"CANCELLED\"", "\"canCancel\":false",
+                "\"customerId\":\"" + CUSTOMER + "\"", "\"line1\":\"81 Zed Street\"");
+        UUID shown = UUID.randomUUID();
+        cancel(shown.toString());
+        verify(cancelOrder).cancel(new CancelOrderCmd(CustomerId.of(CUSTOMER), CustomerId.of(CUSTOMER), OrderId.of(ORDER)));
+        verify(cancelOrder).cancel(new CancelOrderCmd(CustomerId.of(CUSTOMER), CustomerId.of(shown), OrderId.of(ORDER)));
+    }
+
+    @Test
+    @DisplayName("cancel without X-Expected-User, or with one that is no UUID: 400 that does not repeat it, nothing cancelled")
+    void cancelWithoutUser() throws Exception {
+        for (String wrong : new String[]{null, "", "zed", "1-1-1-1-1"}) {
+            MvcResult answer = cancel(wrong);
+            assertThat(answer.getResponse().getStatus()).as(wrong).isEqualTo(400);
+            assertThat(answer.getResponse().getContentAsString()).contains("X-Expected-User must be a UUID", "VALIDATION_FAILED")
+                    .doesNotContain("zed");
+        }
+        verifyNoInteractions(cancelOrder);
+    }
+
+    @Test
+    @DisplayName("cancel refused: 409 with its code; busy: 503; no token 401, no customer 403")
+    void cancelRefused() throws Exception {
+        for (CustomerCancelException refusal : List.of(CustomerCancelException.refused(CustomerCancelCheck.ACCEPTED),
+                CustomerCancelException.refused(CustomerCancelCheck.REJECTED), CustomerCancelException.signedInUserChanged())) {
+            when(cancelOrder.cancel(any())).thenThrow(refusal);
+            MvcResult answer = cancel(CUSTOMER.toString());
+            assertThat(answer.getResponse().getStatus()).isEqualTo(409);
+            assertThat(answer.getResponse().getContentAsString()).contains("\"code\":\"" + refusal.getCode() + "\"");
+            org.mockito.Mockito.reset(cancelOrder);
+        }
+        when(cancelOrder.cancel(any())).thenThrow(new CannotAcquireLockException("x", new SQLException("x", "55P03")));
+        assertThat(cancel(CUSTOMER.toString()).getResponse().getStatus()).isEqualTo(503);
+        org.mockito.Mockito.reset(cancelOrder);
+
+        String path = LIST + "/" + ORDER + "/cancel";
+        mvc.perform(post(path).header("X-Expected-User", CUSTOMER)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header("X-Expected-User", CUSTOMER).with(user("kc-owner"))).andExpect(status().isForbidden());
+        verifyNoInteractions(cancelOrder);
     }
 }

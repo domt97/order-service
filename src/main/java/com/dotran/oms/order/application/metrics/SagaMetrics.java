@@ -1,6 +1,7 @@
 package com.dotran.oms.order.application.metrics;
 
 import com.dotran.oms.order.domain.enums.RejectionCode;
+import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 
 import java.time.Instant;
@@ -22,6 +23,9 @@ public interface SagaMetrics {
 
     /** An order the store could see was rejected; actor STORE (a staff code) or SYSTEM (ACCEPT_TIMEOUT). */
     void storeRejected(String actor, StoreRejectReason reason);
+
+    /** The customer cancelled; {@code stock} is CONFIRMED, or CONFIRM_SENT when inventory had not answered yet. */
+    void customerCancelled(StockState stock);
 
     /** One open command reached attempt 3 or more; the caller filters and logs the attempt number. */
     void stockCommandAttempt(String type, AttemptPath path);

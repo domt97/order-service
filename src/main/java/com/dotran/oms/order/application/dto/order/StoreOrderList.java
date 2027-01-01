@@ -6,7 +6,7 @@ package com.dotran.oms.order.application.dto.order;
  *   <li>{@link #PLACED}: waiting for the store (PLACED/CONFIRMED), soonest deadline first;</li>
  *   <li>{@link #ACCEPTED}, {@link #REJECTED}: decided while the store could see them, latest first.</li>
  * </ul>
- * CANCELLED comes with the cancel feature (decision Q-A).
+ * There is no list of cancelled orders (an order read by its id says CANCELLED); decision Q-A.
  */
 public enum StoreOrderList {
     PLACED, ACCEPTED, REJECTED

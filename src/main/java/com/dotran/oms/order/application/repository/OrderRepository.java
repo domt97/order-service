@@ -35,6 +35,12 @@ public interface OrderRepository {
      */
     Optional<Order> lockVisible(OrderId id, MerchantId merchantId, StoreId storeId);
 
+    /**
+     * The customer's own order, locked FOR UPDATE, with its lines. Empty when missing, another customer's or never placed
+     * ({@code placed_at} null).
+     */
+    Optional<Order> lockPlaced(OrderId id, CustomerId customerId);
+
     /** A checkout's orders with their lines, no lock, in id order. */
     List<Order> findByCheckout(CheckoutId checkoutId, CustomerId customerId);
 
