@@ -106,9 +106,9 @@ app:
         clients: [cart-service]
   kafka:
     place-checkout:
-      # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel, the
-      # delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
-      # password. An accepted order holds its stock sold and nothing can cancel it yet.
+      # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel of an
+      # accepted order, the delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
+      # password. An accepted order holds its stock sold and nothing can cancel it.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
       # record = lookup (Hikari wait 20 s + 5 s + 15 s) + quoting <= quote-budget (20 s) + placement transaction (20 s wait +

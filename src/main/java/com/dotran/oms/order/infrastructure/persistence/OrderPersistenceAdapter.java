@@ -95,6 +95,11 @@ public class OrderPersistenceAdapter implements OrderRepository {
             WHERE id = :id AND merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
             FOR UPDATE
             """;
+    private static final String LOCK_PLACED = "SELECT " + COLUMNS + """
+            FROM orders
+            WHERE id = :id AND customer_id = :customerId AND placed_at IS NOT NULL
+            FOR UPDATE
+            """;
     // The predicates of ix_orders_accept_due, as literals.
     private static final String NEXT_OVERDUE = "SELECT " + COLUMNS + """
             FROM orders
@@ -203,6 +208,13 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("id", id.getValue())
                 .addValue("merchantId", merchantId.getValue())
                 .addValue("storeId", storeId.getValue()), (rs, i) -> row(rs))).stream().findFirst();
+    }
+
+    @Override
+    public Optional<Order> lockPlaced(OrderId id, CustomerId customerId) {
+        return withLines(jdbc.query(LOCK_PLACED, new MapSqlParameterSource()
+                .addValue("id", id.getValue())
+                .addValue("customerId", customerId.getValue()), (rs, i) -> row(rs))).stream().findFirst();
     }
 
     @Override

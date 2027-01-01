@@ -9,6 +9,7 @@ import com.dotran.oms.order.application.metrics.SagaMetrics.FailureKind;
 import com.dotran.oms.order.application.service.delivery.DeliveryQuotesBusyException;
 import com.dotran.oms.order.application.service.delivery.DeliveryQuotesClosedException;
 import com.dotran.oms.order.application.support.DbFailures;
+import com.dotran.oms.order.domain.exception.CustomerCancelException;
 import com.dotran.oms.order.domain.exception.StoreDecisionException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -35,7 +36,7 @@ import java.time.Instant;
  * <ul>
  *   <li>Every 4xx is an {@link ErrorResponse} (Spring's own errors too, never a ProblemDetail) with a fixed message
  *       that never repeats the input, logged at INFO without a stack trace.</li>
- *   <li>409: a refused accept or reject, with its code (codes are API, service CLAUDE.md).</li>
+ *   <li>409: a refused accept, reject or customer cancel, with its code (codes are API, service CLAUDE.md).</li>
  *   <li>503 ORDER_BUSY with Retry-After: 1 for a lock or statement timeout or a deadlock; any other database failure
  *       is a 500. Both log {@link DbFailures#describe} only: a database message can carry delivery data (BR-ORD-15).</li>
  *   <li>503 CHECKOUT_NOT_OPEN and DELIVERY_QUOTES_BUSY (with Retry-After) of the delivery quotes.</li>
@@ -53,6 +54,13 @@ public class OrderExceptionHandler extends GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.CONFLICT)
     public ErrorResponse storeDecision(StoreDecisionException ex, HttpServletRequest request) {
         log.info("Store decision refused: code={}", ex.getCode());
+        return errorResponse(HttpStatus.CONFLICT, ex, request);
+    }
+
+    @ExceptionHandler(CustomerCancelException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public ErrorResponse customerCancel(CustomerCancelException ex, HttpServletRequest request) {
+        log.info("Customer cancel refused: code={}", ex.getCode());
         return errorResponse(HttpStatus.CONFLICT, ex, request);
     }
 

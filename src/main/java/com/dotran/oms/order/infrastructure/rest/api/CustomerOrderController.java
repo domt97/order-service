@@ -4,9 +4,12 @@ import com.dotran.oms.core.annotation.WebAdapter;
 import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.exception.ValidationException;
+import com.dotran.oms.core.logging.LogSanitizer;
 import com.dotran.oms.core.security.CurrentCustomer;
+import com.dotran.oms.order.application.command.order.CancelOrderCmd;
 import com.dotran.oms.order.application.command.order.ListCustomerOrdersCmd;
 import com.dotran.oms.order.application.dto.order.CustomerOrderCursor;
+import com.dotran.oms.order.application.usecase.order.CancelOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetCustomerOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListCustomerOrdersUseCase;
 import com.dotran.oms.order.infrastructure.rest.dto.response.CustomerOrderPageResponse;
@@ -24,6 +27,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,7 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * The signed-in customer's own orders (BR-FUL-02). The customer is the token's, never an id in the request; another
+ * The signed-in customer's own orders (BR-FUL-02) and their cancel (BR-ORD-09). The customer is the token's, never an id in the request; another
  * customer's order is the same 404 as a missing one. Query parameters are read as text and checked here, so every 400 is
  * an ErrorResponse that does not repeat the input.
  */
@@ -44,9 +49,11 @@ import java.util.UUID;
 public class CustomerOrderController {
 
     static final int DEFAULT_PAGE_SIZE = 10;
+    static final String EXPECTED_USER = "X-Expected-User";
 
     private final ListCustomerOrdersUseCase listOrders;
     private final GetCustomerOrderUseCase getOrder;
+    private final CancelOrderUseCase cancelOrder;
 
     @Operation(summary = "The customer's orders, newest first", description = "One entry per store of a checkout, from the "
             + "moment the checkout was placed. Without the delivery address.")
@@ -83,6 +90,30 @@ public class CustomerOrderController {
     @GetMapping("/{orderId}")
     public CustomerOrderResponse get(@CurrentCustomer CustomerId customerId, @PathVariable UUID orderId) {
         return CustomerOrderRestMapper.toResponse(getOrder.get(customerId, OrderId.of(orderId)));
+    }
+
+    @Operation(summary = "Cancel an order the store has not accepted", description = "Its stock goes back. Cancelling a "
+            + "cancelled order answers 200 again.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Cancelled"),
+            @ApiResponse(responseCode = "400", description = "The header X-Expected-User (the customer the page shows) is "
+                    + "missing or not a UUID; the id is not a UUID", content = @Content),
+            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
+            @ApiResponse(responseCode = "403", description = "The account is not a customer", content = @Content),
+            @ApiResponse(responseCode = "404", description = "No such order of this customer, or its checkout was not "
+                    + "placed (yet)", content = @Content),
+            @ApiResponse(responseCode = "409", description = "ORDER_ACCEPTED (the store accepted), ORDER_REJECTED, "
+                    + "SIGNED_IN_USER_CHANGED (nothing was cancelled: reload the page)", content = @Content),
+            @ApiResponse(responseCode = "503", description = "ORDER_BUSY: try again (Retry-After); AUTH_UNAVAILABLE: the "
+                    + "identity provider's keys cannot be loaded", content = @Content)})
+    @PostMapping("/{orderId}/cancel")
+    public CustomerOrderResponse cancel(@CurrentCustomer CustomerId customerId, @PathVariable UUID orderId,
+                                        @RequestHeader(name = EXPECTED_USER, required = false) String expectedUser) {
+        if (!LogSanitizer.isUuid(expectedUser)) {
+            throw new ValidationException("The header " + EXPECTED_USER + " must be a UUID");
+        }
+        return CustomerOrderRestMapper.toResponse(cancelOrder.cancel(new CancelOrderCmd(customerId,
+                CustomerId.of(UUID.fromString(expectedUser)), OrderId.of(orderId))));
     }
 
     private static int pageSize(String value) {

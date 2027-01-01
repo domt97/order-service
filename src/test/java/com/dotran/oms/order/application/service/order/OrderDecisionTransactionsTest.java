@@ -142,4 +142,61 @@ class OrderDecisionTransactionsTest {
                     assertThat(((OverdueRejectFailure) e).merchantId()).isEqualTo(o.merchantId());
                 });
     }
+
+    @Test
+    @DisplayName("cancel, stock confirmed: CANCELLED/RELEASE_SENT by CUSTOMER with time and reason, no decision, slot back, one Release")
+    @SuppressWarnings("unchecked")
+    void cancelConfirmed() {
+        Order o = awaiting();
+        when(orders.transition(any())).thenReturn(true);
+        when(counters.giveBack(o.storeId(), o.localDate(), o.merchantId())).thenReturn(true);
+
+        decisions.cancel(o, NOW);
+
+        ArgumentCaptor<OrderTransition> t = ArgumentCaptor.forClass(OrderTransition.class);
+        verify(orders).transition(t.capture());
+        OrderTransition v = t.getValue();
+        assertThat(List.of(v.fromStatus(), v.toStatus())).containsExactly(OrderStatus.PLACED, OrderStatus.CANCELLED);
+        assertThat(List.of(v.fromStock(), v.toStock())).containsExactly(StockState.CONFIRMED, StockState.RELEASE_SENT);
+        assertThat(v.stockDueAt()).isEqualTo(NOW.plusSeconds(150));
+        assertThat(v.releaseRestock()).isTrue();
+        assertThat(v.releaseReason()).isEqualTo("CUSTOMER_CANCELLED");
+        assertThat(v.cancelledAt()).isEqualTo(NOW);
+        assertThat(v.cancelReason().name()).isEqualTo("CUSTOMER_CANCELLED");
+        assertThat(v.decidedAt()).isNull();
+        assertThat(v.actor()).isEqualTo("CUSTOMER");
+        assertThat(v.actorUserId()).isNull();
+        ArgumentCaptor<List<OutboxMessage>> sent = ArgumentCaptor.forClass(List.class);
+        verify(outbox).saveAll(sent.capture());
+        assertThat(sent.getValue()).singleElement().satisfies(m ->
+                assertThat(m.eventType()).isEqualTo("ReleaseStockReservation"));
+        verify(metrics).customerCancelled(StockState.CONFIRMED);
+        verify(metrics, never()).counterGiveBackMissed();
+    }
+
+    @Test
+    @DisplayName("cancel, stock not answered: CANCELLED, still CONFIRM_SENT with its due time, slot back, nothing sent")
+    void cancelUnanswered() {
+        Order o = StoreOrderFixtures.seen(OrderStatus.PLACED, StockState.CONFIRM_SENT, null, null);
+        when(orders.transition(any())).thenReturn(true);
+        when(counters.giveBack(o.storeId(), o.localDate(), o.merchantId())).thenReturn(true);
+
+        decisions.cancel(o, NOW);
+
+        ArgumentCaptor<OrderTransition> t = ArgumentCaptor.forClass(OrderTransition.class);
+        verify(orders).transition(t.capture());
+        assertThat(List.of(t.getValue().fromStock(), t.getValue().toStock())).containsOnly(StockState.CONFIRM_SENT);
+        assertThat(t.getValue().releaseReason()).isNull();
+        verify(counters).giveBack(o.storeId(), o.localDate(), o.merchantId());
+        verifyNoInteractions(outbox);
+        verify(metrics).customerCancelled(StockState.CONFIRM_SENT);
+    }
+
+    @Test
+    @DisplayName("cancel: the guarded update misses on the locked row: throws before the slot or the Release")
+    void cancelMiss() {
+        when(orders.transition(any())).thenReturn(false);
+        assertThatThrownBy(() -> decisions.cancel(awaiting(), NOW)).isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(counters, outbox);
+    }
 }

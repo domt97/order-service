@@ -30,6 +30,11 @@ public record CustomerOrderView(UUID id, UUID customerId, UUID checkoutId, UUID 
         return deliveryFee == null ? null : itemsTotal.add(deliveryFee);
     }
 
+    /** The customer may cancel until the store accepted (BR-ORD-09); the cancel itself decides on the locked order. */
+    public boolean canCancel() {
+        return status == OrderStatus.PLACED;
+    }
+
     public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,
                        BigDecimal lineTotal, String note) {
 

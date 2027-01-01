@@ -2,6 +2,7 @@ package com.dotran.oms.order.infrastructure.metrics;
 
 import com.dotran.oms.order.application.metrics.SagaMetrics;
 import com.dotran.oms.order.domain.enums.RejectionCode;
+import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -92,6 +93,11 @@ public class MicrometerSagaMetrics implements SagaMetrics {
     @Override
     public void storeRejected(String actor, StoreRejectReason reason) {
         counter("acceptance.rejected", "actor", actor, "reason", reason.name()).increment();
+    }
+
+    @Override
+    public void customerCancelled(StockState stock) {
+        counter("customer.cancelled", "stock", stock.name()).increment();
     }
 
     @Override

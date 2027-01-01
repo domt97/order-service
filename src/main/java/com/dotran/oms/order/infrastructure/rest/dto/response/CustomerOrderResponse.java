@@ -29,6 +29,7 @@ public record CustomerOrderResponse(
         Instant acceptedAt,
         @Schema(description = "acceptedAt + the store's preparation time; null without one") Instant promisedReadyAt,
         @Schema(description = "Can be null on a cancelled order") Instant cancelledAt,
+        @Schema(description = "The store has not accepted yet: the customer may cancel") boolean canCancel,
         String currency,
         BigDecimal itemsTotal,
         @Schema(description = "Null on an order from before fees were kept") BigDecimal deliveryFee,

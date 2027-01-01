@@ -5,6 +5,7 @@ import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.order.common.id.CheckoutId;
+import com.dotran.oms.order.domain.enums.CustomerCancelCheck;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
@@ -88,8 +89,8 @@ public record Order(OrderId id, CheckoutId checkoutId, CustomerId customerId, Me
     }
 
     /**
-     * The store sees an order only once inventory confirmed its stock (BR-ORD-16): an order rejected at checkout or
-     * cancelled because the confirm failed never had a confirmation and stays invisible to the store.
+     * The store sees an order only once inventory confirmed its stock (BR-ORD-16): an order rejected at checkout,
+     * or cancelled before or because of inventory's answer, never had a confirmation and stays invisible to the store.
      */
     public boolean visibleToStore() {
         return confirmedAt != null;
@@ -124,6 +125,20 @@ public record Order(OrderId id, CheckoutId checkoutId, CustomerId customerId, Me
             return StoreDecisionCheck.ACCEPTED;
         }
         return rejectedCheck(StoreDecisionCheck.ALREADY_DONE);
+    }
+
+    /**
+     * What the customer's cancel would do (BR-ORD-09): allowed until the store accepted, also while the stock is being
+     * confirmed, and after the deadline until the order is rejected for it. Only for a placed order.
+     */
+    public CustomerCancelCheck cancelCheck() {
+        return switch (status) {
+            case PLACED -> CustomerCancelCheck.APPLY;
+            case CANCELLED -> CustomerCancelCheck.ALREADY_DONE;
+            case REJECTED -> CustomerCancelCheck.REJECTED;
+            case ACCEPTED, PREPARING, READY, DELIVERING, DELIVERED, COMPLETED, DELIVERY_FAILED -> CustomerCancelCheck.ACCEPTED;
+            case PENDING -> throw new IllegalStateException("Never placed: orderId=" + id.getValue());
+        };
     }
 
     private StoreDecisionCheck rejectedCheck(StoreDecisionCheck byStaff) {
