@@ -122,6 +122,7 @@ class OrderDecisionTransactionsTest {
         assertThat(t.getValue().actor()).isEqualTo("SYSTEM");
         assertThat(t.getValue().rejectReason()).isEqualTo(StoreRejectReason.ACCEPT_TIMEOUT);
         assertThat(t.getValue().releaseReason()).isEqualTo("ACCEPT_TIMEOUT");
+        assertThat(t.getValue().endedAt()).isEqualTo(NOW);
         assertThat(t.getValue().storeId()).isEqualTo(o.storeId());
         verify(metrics).storeRejected("SYSTEM", StoreRejectReason.ACCEPT_TIMEOUT);
 
@@ -162,6 +163,7 @@ class OrderDecisionTransactionsTest {
         assertThat(v.releaseRestock()).isTrue();
         assertThat(v.releaseReason()).isEqualTo("CUSTOMER_CANCELLED");
         assertThat(v.cancelledAt()).isEqualTo(NOW);
+        assertThat(v.endedAt()).isEqualTo(NOW);
         assertThat(v.cancelReason().name()).isEqualTo("CUSTOMER_CANCELLED");
         assertThat(v.decidedAt()).isNull();
         assertThat(v.actor()).isEqualTo("CUSTOMER");
@@ -187,6 +189,7 @@ class OrderDecisionTransactionsTest {
         verify(orders).transition(t.capture());
         assertThat(List.of(t.getValue().fromStock(), t.getValue().toStock())).containsOnly(StockState.CONFIRM_SENT);
         assertThat(t.getValue().releaseReason()).isNull();
+        assertThat(t.getValue().endedAt()).as("the store never saw it").isNull();
         verify(counters).giveBack(o.storeId(), o.localDate(), o.merchantId());
         verifyNoInteractions(outbox);
         verify(metrics).customerCancelled(StockState.CONFIRM_SENT);

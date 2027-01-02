@@ -10,12 +10,15 @@ import java.util.UUID;
 
 /**
  * An order as its store sees it: read by its own query, which selects no delivery column (decision Q-E, BR-ORD-15).
- * {@code decidedAt} is the decided lists' sort key. A line's {@code note} is what the shopper wrote for the store's
+ * {@code decidedAt} and {@code endedAt} are sort keys of its lists ({@link StoreOrderCursor}).
+ * {@code pickedUpAt} is always null before the delivery is built.
+ * {@code cancelReason} is a {@code CancelReason} code as stored: a newer instance may write one this one does not know. A line's {@code note} is what the shopper wrote for the store's
  * staff (BR-CRT-09), null without one.
  */
 public record StoreOrderView(UUID id, String orderNumber, OrderStatus status, Instant placedAt, Instant confirmedAt,
                              Instant acceptDueAt, Instant acceptedAt, Instant promisedReadyAt, Instant decidedAt,
-                             StoreRejectReason rejectReason, String currency, BigDecimal itemsTotal,
+                             Instant preparingAt, Instant readyAt, Instant pickedUpAt, Instant endedAt,
+                             StoreRejectReason rejectReason, String cancelReason, String currency, BigDecimal itemsTotal,
                              BigDecimal deliveryFee, List<Line> lines) {
 
     public StoreOrderView {

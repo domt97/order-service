@@ -6,6 +6,7 @@ import com.dotran.oms.core.logging.MdcProperties;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
 import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
@@ -65,6 +66,7 @@ class StoreOrderSecuritySliceTest {
     @MockBean private GetStoreOrderUseCase getOrder;
     @MockBean private AcceptOrderUseCase acceptOrder;
     @MockBean private RejectOrderUseCase rejectOrder;
+    @MockBean private AdvanceOrderUseCase advanceOrder;
 
     private static JwtRequestPostProcessor user() {
         return jwt().jwt(j -> j.subject("kc-hoa").audience(List.of("oms-api")).claim("azp", "oms-gateway"));
@@ -79,18 +81,19 @@ class StoreOrderSecuritySliceTest {
 
     private static List<MockHttpServletRequestBuilder> storeOrderCalls() {
         return List.of(get(BASE).param("status", "PLACED"), get(BASE + "/" + O), post(BASE + "/" + O + "/accept"),
+                post(BASE + "/" + O + "/prepare"), post(BASE + "/" + O + "/ready"),
                 post(BASE + "/" + O + "/reject").contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"OTHER\"}"));
     }
 
     @Test
-    @DisplayName("no token → 401 UNAUTHENTICATED with WWW-Authenticate on all four; no use case runs")
+    @DisplayName("no token → 401 UNAUTHENTICATED with WWW-Authenticate on all of them; no use case runs")
     void tokenRequired() throws Exception {
         for (MockHttpServletRequestBuilder call : storeOrderCalls()) {
             mvc.perform(call).andExpect(status().isUnauthorized())
                     .andExpect(header().string("WWW-Authenticate", "Bearer"))
                     .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
         }
-        verifyNoInteractions(listOrders, getOrder, acceptOrder, rejectOrder);
+        verifyNoInteractions(listOrders, getOrder, acceptOrder, rejectOrder, advanceOrder);
     }
 
     @Test
@@ -100,7 +103,7 @@ class StoreOrderSecuritySliceTest {
         for (MockHttpServletRequestBuilder call : storeOrderCalls()) {
             mvc.perform(call.with(service)).andExpect(status().isUnauthorized());
         }
-        verifyNoInteractions(listOrders, getOrder, acceptOrder, rejectOrder);
+        verifyNoInteractions(listOrders, getOrder, acceptOrder, rejectOrder, advanceOrder);
     }
 
     @Test

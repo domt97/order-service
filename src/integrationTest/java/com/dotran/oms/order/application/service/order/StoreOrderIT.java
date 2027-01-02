@@ -6,16 +6,21 @@ import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.order.application.command.order.ListStoreOrdersCmd;
 import com.dotran.oms.order.application.command.order.StoreOrderRef;
+import com.dotran.oms.order.application.command.order.CancelOrderCmd;
+import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.order.application.dto.order.StoreOrderList;
 import com.dotran.oms.order.application.dto.order.StoreOrderView;
 import com.dotran.oms.order.application.metrics.SagaMetrics.FailureKind;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.support.DbFailures;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.CancelOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
 import com.dotran.oms.order.domain.enums.OrderStatus;
+import com.dotran.oms.order.domain.enums.PreparationStep;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.exception.StoreDecisionException;
 import com.dotran.oms.order.domain.model.Order;
@@ -66,6 +71,10 @@ class StoreOrderIT extends PostgresIT {
     private AcceptOrderUseCase acceptOrder;
     @Autowired
     private RejectOrderUseCase rejectOrder;
+    @Autowired
+    private AdvanceOrderUseCase advanceOrder;
+    @Autowired
+    private CancelOrderUseCase cancelOrder;
     @Autowired
     private MeterRegistry registry;
     @Autowired
@@ -189,6 +198,8 @@ class StoreOrderIT extends PostgresIT {
         assertThat(slots(storeA)).isZero();
         assertThat(counter("order.saga.counter.giveback.missed")).isEqualTo(missed);
         assertThat(list(storeA, StoreOrderList.REJECTED)).containsExactly(a.id().getValue());
+        assertThat(list(storeA, StoreOrderList.ENDED)).containsExactly(a.id().getValue());
+        assertThat(v.endedAt()).isNotNull();
 
         int rows = history();
         assertThat(rejectOrder.reject(ref(a), "OTHER", ownerOf(ref(a))).rejectReason()).isEqualTo(StoreRejectReason.OUT_OF_STOCK);
@@ -250,11 +261,13 @@ class StoreOrderIT extends PostgresIT {
         assertThatThrownBy(() -> getOrder.get(ref(hidden), ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> acceptOrder.accept(ref(hidden), ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> rejectOrder.reject(ref(hidden), "OTHER", ownerOf(ref(hidden)))).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> advanceOrder.advance(ref(hidden), PreparationStep.READY, ownerOf(ref(hidden))))
+                .isInstanceOf(NotFoundException.class);
         assertThat(status(hidden)).isEqualTo(before);
         assertThat(history()).isEqualTo(rows);
         assertThat(slots(store)).isEqualTo(slots);
         assertThat(outbox()).isEmpty();
-        assertThat(jdbc.queryForObject("SELECT decided_at IS NULL FROM orders WHERE id = ?", Boolean.class,
+        assertThat(jdbc.queryForObject("SELECT decided_at IS NULL AND ended_at IS NULL FROM orders WHERE id = ?", Boolean.class,
                 hidden.id().getValue())).isTrue();
     }
 
@@ -306,5 +319,52 @@ class StoreOrderIT extends PostgresIT {
         assertThat(count("SELECT count(*) FROM order_transitions WHERE actor <> 'STORE' AND actor_user_id IS NOT NULL"))
                 .isZero();
         assertThat(count("SELECT count(*) FROM order_transitions WHERE actor = 'SYSTEM'")).isPositive();
+    }
+
+    @Test
+    @DisplayName("preparing, then ready: each with its time, one history row with the user, no message, slot kept, in the list OPEN; repeats and a late accept change nothing")
+    void preparation() throws Exception {
+        assertThatThrownBy(() -> advanceOrder.advance(ref(a), PreparationStep.PREPARING, ownerOf(ref(a))))
+                .extracting("code").isEqualTo("ORDER_NOT_ACCEPTED");
+        acceptOrder.accept(ref(a), ownerOf(ref(a)));
+
+        StoreOrderView preparing = advanceOrder.advance(ref(a), PreparationStep.PREPARING, ownerOf(ref(a)));
+        assertThat(preparing.status()).isEqualTo(OrderStatus.PREPARING);
+        assertThat(preparing.preparingAt()).isNotNull();
+        assertThat(preparing.readyAt()).isNull();
+        StoreOrderView ready = advanceOrder.advance(ref(a), PreparationStep.READY, ownerOf(ref(a)));
+        assertThat(ready.preparingAt()).isEqualTo(preparing.preparingAt());
+        assertThat(ready.readyAt()).isNotNull();
+        assertThat(ready.acceptedAt()).isNotNull();
+        assertThat(ready.endedAt()).isNull();
+        assertThat(status(a)).isEqualTo("READY/CONFIRMED");
+        assertThat(jdbc.queryForList("SELECT from_status || '>' || to_status || ' ' || actor || ' ' || reason || ' ' || actor_user_id "
+                + "FROM order_transitions WHERE order_id = ? AND from_status IN ('ACCEPTED', 'PREPARING') ORDER BY id",
+                String.class, a.id().getValue())).containsExactly(
+                "ACCEPTED>PREPARING STORE STORE_PREPARING " + OWNER.getValue(), "PREPARING>READY STORE STORE_READY " + OWNER.getValue());
+        assertThat(list(storeA, StoreOrderList.OPEN)).containsExactly(a.id().getValue());
+        assertThat(list(storeA, StoreOrderList.ACCEPTED)).isEmpty();
+        assertThat(list(storeA, StoreOrderList.ENDED)).isEmpty();
+
+        int rows = history();
+        assertThat(advanceOrder.advance(ref(a), PreparationStep.PREPARING, ownerOf(ref(a))).status()).isEqualTo(OrderStatus.READY);
+        assertThat(advanceOrder.advance(ref(a), PreparationStep.READY, ownerOf(ref(a))).readyAt()).isEqualTo(ready.readyAt());
+        assertThat(acceptOrder.accept(ref(a), ownerOf(ref(a))).status()).isEqualTo(OrderStatus.READY);
+        assertThatThrownBy(() -> rejectOrder.reject(ref(a), "OTHER", ownerOf(ref(a)))).extracting("code").isEqualTo("ORDER_ACCEPTED");
+        assertThat(history()).isEqualTo(rows);
+        assertThat(outbox()).isEmpty();
+        assertThat(slots(storeA)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("an order its customer cancelled after the store could see it: in the list ENDED with its reason; no step any more")
+    void cancelledByCustomer() {
+        cancelOrder.cancel(new CancelOrderCmd(CustomerId.of(customer), CustomerId.of(customer), a.id()));
+        assertThat(list(storeA, StoreOrderList.ENDED)).containsExactly(a.id().getValue());
+        StoreOrderView v = getOrder.get(ref(a), ownerOf(ref(a)));
+        assertThat(v.cancelReason()).isEqualTo("CUSTOMER_CANCELLED");
+        assertThat(v.endedAt()).isNotNull();
+        assertThatThrownBy(() -> advanceOrder.advance(ref(a), PreparationStep.READY, ownerOf(ref(a))))
+                .extracting("code").isEqualTo("ORDER_CANCELLED");
     }
 }

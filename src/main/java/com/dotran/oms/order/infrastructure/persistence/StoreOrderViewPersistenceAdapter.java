@@ -32,7 +32,7 @@ import static com.dotran.oms.order.infrastructure.persistence.JdbcValues.uuidArr
  * The store's read side with plain JDBC. Every query filters by merchant and store and needs
  * {@code confirmed_at IS NOT NULL}; none selects a delivery column (decision Q-E). The list queries repeat the partial
  * indexes' predicates as literals so the planner can use them (V4: {@code ix_orders_store_awaiting},
- * {@code ix_orders_store_decided}), and each page is a keyset read: first page and next page are separate statements,
+ * {@code ix_orders_store_decided}; V13: {@code ix_orders_store_open}, {@code ix_orders_store_ended}), and each page is a keyset read: first page and next page are separate statements,
  * so no {@code :after IS NULL OR …} branch hides the index condition.
  */
 @PersistenceAdapter
@@ -41,7 +41,8 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
 
     private static final String COLUMNS = """
             id, order_number, status, placed_at, confirmed_at, accept_due_at, accepted_at, promised_ready_at,
-            decided_at, reject_reason, currency, items_total, delivery_fee_amount
+            decided_at, preparing_at, ready_at, picked_up_at, ended_at, reject_reason, cancel_reason, currency, items_total,
+            delivery_fee_amount
             """;
     private static final String SCOPE = """
             merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
@@ -62,6 +63,22 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
     static final String DECIDED_NEXT = DECIDED + """
               AND (decided_at, id) < (CAST(:afterKey AS timestamptz), CAST(:afterId AS uuid))
             ORDER BY decided_at DESC, id DESC LIMIT :limit
+            """;
+    private static final String OPEN = "SELECT " + COLUMNS + "FROM orders WHERE " + SCOPE + """
+              AND status IN ('ACCEPTED', 'PREPARING', 'READY', 'DELIVERING')
+            """;
+    private static final String OPEN_FIRST = OPEN + "ORDER BY accepted_at, id LIMIT :limit";
+    static final String OPEN_NEXT = OPEN + """
+              AND (accepted_at, id) > (CAST(:afterKey AS timestamptz), CAST(:afterId AS uuid))
+            ORDER BY accepted_at, id LIMIT :limit
+            """;
+    private static final String ENDED = "SELECT " + COLUMNS + "FROM orders WHERE " + SCOPE + """
+              AND ended_at IS NOT NULL
+            """;
+    private static final String ENDED_FIRST = ENDED + "ORDER BY ended_at DESC, id DESC LIMIT :limit";
+    static final String ENDED_NEXT = ENDED + """
+              AND (ended_at, id) < (CAST(:afterKey AS timestamptz), CAST(:afterId AS uuid))
+            ORDER BY ended_at DESC, id DESC LIMIT :limit
             """;
     private static final String LINES = """
             SELECT order_id, sku, product_name, sku_name, quantity, unit_price, line_total, note
@@ -84,13 +101,15 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
         if (after != null) {
             params.addValue("afterKey", offset(after.sortKey())).addValue("afterId", after.id());
         }
-        String sql;
-        if (list == StoreOrderList.PLACED) {
-            sql = after == null ? AWAITING_FIRST : AWAITING_NEXT;
-        } else {
-            sql = after == null ? DECIDED_FIRST : DECIDED_NEXT;
-            params.addValue("status", OrderStatus.valueOf(list.name()).name());
-        }
+        String sql = switch (list) {
+            case PLACED -> after == null ? AWAITING_FIRST : AWAITING_NEXT;
+            case OPEN -> after == null ? OPEN_FIRST : OPEN_NEXT;
+            case ENDED -> after == null ? ENDED_FIRST : ENDED_NEXT;
+            case ACCEPTED, REJECTED -> {
+                params.addValue("status", OrderStatus.valueOf(list.name()).name());
+                yield after == null ? DECIDED_FIRST : DECIDED_NEXT;
+            }
+        };
         return withLines(jdbc.query(sql, params, (rs, i) -> row(rs)));
     }
 
@@ -114,7 +133,7 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
         });
         return rows.stream().map(r -> new StoreOrderView(r.id(), r.orderNumber(), r.status(), r.placedAt(),
                 r.confirmedAt(), r.acceptDueAt(), r.acceptedAt(), r.promisedReadyAt(), r.decidedAt(),
-                r.rejectReason(), r.currency(), r.itemsTotal(), r.deliveryFee(), lines.get(r.id()))).toList();
+                r.preparingAt(), r.readyAt(), r.pickedUpAt(), r.endedAt(), r.rejectReason(), r.cancelReason(), r.currency(), r.itemsTotal(), r.deliveryFee(), lines.get(r.id()))).toList();
     }
 
     private static StoreOrderView row(ResultSet rs) throws SQLException {
@@ -127,7 +146,12 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
                 instant(rs.getObject("accepted_at", OffsetDateTime.class)),
                 instant(rs.getObject("promised_ready_at", OffsetDateTime.class)),
                 instant(rs.getObject("decided_at", OffsetDateTime.class)),
+                instant(rs.getObject("preparing_at", OffsetDateTime.class)),
+                instant(rs.getObject("ready_at", OffsetDateTime.class)),
+                instant(rs.getObject("picked_up_at", OffsetDateTime.class)),
+                instant(rs.getObject("ended_at", OffsetDateTime.class)),
                 rejectReason == null ? null : StoreRejectReason.valueOf(rejectReason),
+                rs.getString("cancel_reason"),
                 rs.getString("currency"), rs.getBigDecimal("items_total"), rs.getBigDecimal("delivery_fee_amount"),
                 List.of());
     }

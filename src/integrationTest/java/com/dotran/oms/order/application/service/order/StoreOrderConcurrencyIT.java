@@ -4,6 +4,8 @@ import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.order.application.command.order.StoreOrderRef;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
+import com.dotran.oms.order.domain.enums.PreparationStep;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOverdueOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOverdueOrdersUseCase.RunResult;
@@ -48,6 +50,8 @@ class StoreOrderConcurrencyIT extends PostgresIT {
     private AcceptOrderUseCase acceptOrder;
     @Autowired
     private RejectOrderUseCase rejectOrder;
+    @Autowired
+    private AdvanceOrderUseCase advanceOrder;
     @Autowired
     private MeterRegistry registry;
 
@@ -244,5 +248,24 @@ class StoreOrderConcurrencyIT extends PostgresIT {
         List<String> actors = jdbc.queryForList("SELECT actor_user_id FROM order_transitions WHERE order_id = ? "
                 + "AND to_status = 'ACCEPTED'", String.class, o.id().getValue());
         assertThat(actors).singleElement().isIn("kc-hoa", "kc-an");
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("preparing and ready clicked at once, ready twice: READY once, never back to PREPARING; nobody gets an error")
+    void prepareVsReady() throws Exception {
+        UUID store = UUID.randomUUID();
+        Order o = confirmed(store);
+        acceptOrder.accept(ref(o), ownerOf(ref(o)));
+        List<Object> results = together(List.of(
+                () -> advanceOrder.advance(ref(o), PreparationStep.PREPARING, ownerOf(ref(o))),
+                () -> advanceOrder.advance(ref(o), PreparationStep.READY, ownerOf(ref(o))),
+                () -> advanceOrder.advance(ref(o), PreparationStep.READY, ownerOf(ref(o)))));
+        assertThat(results).allSatisfy(r -> assertThat(r).isNotInstanceOf(Throwable.class));
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, o.id().getValue()))
+                .isEqualTo("READY");
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND to_status = 'READY'",
+                o.id().getValue())).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM order_transitions WHERE order_id = ? AND from_status = 'READY'",
+                o.id().getValue())).isZero();
     }
 }

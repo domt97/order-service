@@ -80,6 +80,14 @@ class StoreOrderViewSqlIT extends PostgresIT {
         return o.id().getValue();
     }
 
+    /** An accepted order that has come to {@code status}, with {@code endedAt} when it ended. */
+    private UUID later(String status, Instant acceptedAt, Instant endedAt) {
+        UUID id = decided("ACCEPTED", acceptedAt);
+        jdbc.update("UPDATE orders SET status = ?, ended_at = CAST(? AS timestamptz) WHERE id = ?", status,
+                endedAt == null ? null : Timestamp.from(endedAt), id);
+        return id;
+    }
+
     private List<UUID> pages(StoreOrderList list, int size) {
         List<UUID> seen = new ArrayList<>();
         StoreOrderCursor after = null;
@@ -133,6 +141,46 @@ class StoreOrderViewSqlIT extends PostgresIT {
     }
 
     @Test
+    @DisplayName("OPEN: every accepted order that has not ended, earliest accepted first, ties by id, pages of 2")
+    void openPages() {
+        Instant t1 = now.minusSeconds(60);
+        List<UUID> tie = new ArrayList<>(List.of(later("PREPARING", now, null), later("READY", now, null),
+                later("DELIVERING", now, null)));
+        UUID first = decided("ACCEPTED", t1);
+        awaiting(now.plusSeconds(60));
+        for (String ended : List.of("DELIVERED", "COMPLETED", "DELIVERY_FAILED", "CANCELLED")) {
+            later(ended, t1, now);
+        }
+        tie.sort(Comparator.comparing(UUID::toString));
+        List<UUID> expected = new ArrayList<>(List.of(first));
+        expected.addAll(tie);
+
+        assertThat(pages(StoreOrderList.OPEN, 2)).containsExactlyElementsOf(expected);
+        assertThat(pages(StoreOrderList.OPEN, 50)).containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    @DisplayName("ENDED: latest first, ties by id descending, pages of 2; not an order that ended before the store could see it")
+    void endedPages() {
+        Instant t1 = now.minusSeconds(60);
+        List<UUID> tie = new ArrayList<>(List.of(later("DELIVERED", t1, now), later("COMPLETED", t1, now),
+                later("CANCELLED", t1, now)));
+        UUID older = later("DELIVERY_FAILED", now, t1);
+        UUID rejected = decided("REJECTED", now);
+        jdbc.update("UPDATE orders SET ended_at = ? WHERE id = ?", Timestamp.from(t1.minusSeconds(1)), rejected);
+        UUID unseen = later("CANCELLED", t1, now);
+        jdbc.update("UPDATE orders SET confirmed_at = NULL, decided_at = NULL, accepted_at = NULL WHERE id = ?", unseen);
+        later("READY", now, null);
+        awaiting(now.plusSeconds(60));
+        tie.sort(Comparator.comparing(UUID::toString).reversed());
+        List<UUID> expected = new ArrayList<>(tie);
+        expected.addAll(List.of(older, rejected));
+
+        assertThat(pages(StoreOrderList.ENDED, 2)).containsExactlyElementsOf(expected);
+        assertThat(pages(StoreOrderList.ENDED, 50)).containsExactlyElementsOf(expected);
+    }
+
+    @Test
     @DisplayName("detail reads the lines and no delivery column; a never-confirmed order is not found")
     void detail() {
         UUID id = awaiting(now.plusSeconds(60));
@@ -149,7 +197,7 @@ class StoreOrderViewSqlIT extends PostgresIT {
     @Test
     // Sequential scans are switched off: on a few test rows the planner would scan the table. This proves the partial
     // indexes match the queries (predicates and order), not that the planner picks them at production volume.
-    @DisplayName("the next-page queries can use the V4 partial indexes (sequential scans off)")
+    @DisplayName("the next-page queries can use the V4 and V13 partial indexes (sequential scans off)")
     void indexes() {
         awaiting(now.plusSeconds(60));
         decided("ACCEPTED", now);
@@ -159,10 +207,13 @@ class StoreOrderViewSqlIT extends PostgresIT {
                 .addValue("afterId", UUID.randomUUID()).addValue("status", "ACCEPTED");
         assertThat(plan(StoreOrderViewPersistenceAdapter.AWAITING_NEXT, p)).contains("ix_orders_store_awaiting");
         assertThat(plan(StoreOrderViewPersistenceAdapter.DECIDED_NEXT, p)).contains("ix_orders_store_decided");
+        assertThat(plan(StoreOrderViewPersistenceAdapter.OPEN_NEXT, p)).contains("ix_orders_store_open");
+        assertThat(plan(StoreOrderViewPersistenceAdapter.ENDED_NEXT, p)).contains("ix_orders_store_ended");
     }
 
     private String plan(String sql, MapSqlParameterSource params) {
         List<String> lines = tx.execute(s -> {
+            jdbc.execute("ANALYZE orders"); // otherwise the plan depends on when autoanalyze ran
             jdbc.execute("SET LOCAL enable_seqscan = off");
             return named.queryForList("EXPLAIN " + sql, params, String.class);
         });

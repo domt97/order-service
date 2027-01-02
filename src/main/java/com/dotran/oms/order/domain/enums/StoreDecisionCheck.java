@@ -13,8 +13,8 @@ public enum StoreDecisionCheck {
     WINDOW_CLOSED,
     /** Accept of an order staff rejected. */
     REJECTED_BY_STORE,
-    /** Reject of an accepted order (cancel after acceptance is a later feature). */
+    /** Reject of an accepted order, however far it has come since. */
     ACCEPTED,
-    /** Any other state; not reachable while only accept and reject exist. */
+    /** Any other state: the order was cancelled. */
     NOT_ALLOWED
 }

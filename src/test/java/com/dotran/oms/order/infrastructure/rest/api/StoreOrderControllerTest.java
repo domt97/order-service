@@ -17,10 +17,13 @@ import com.dotran.oms.order.application.dto.order.StoreOrderList;
 import com.dotran.oms.order.application.dto.order.StoreOrderPage;
 import com.dotran.oms.order.application.dto.order.StoreOrderView;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
 import com.dotran.oms.order.domain.enums.OrderStatus;
+import com.dotran.oms.order.domain.enums.PreparationCheck;
+import com.dotran.oms.order.domain.enums.PreparationStep;
 import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import com.dotran.oms.order.domain.exception.StoreDecisionException;
@@ -103,11 +106,14 @@ class StoreOrderControllerTest {
     private AcceptOrderUseCase acceptOrder;
     @MockBean
     private RejectOrderUseCase rejectOrder;
+    @MockBean
+    private AdvanceOrderUseCase advanceOrder;
 
     private static StoreOrderView view(OrderStatus status) {
         return new StoreOrderView(ORDER, "HCM01-261126-001", status, NOW.minusSeconds(400), NOW.minusSeconds(180),
-                NOW.plusSeconds(120), null, null, null, status == OrderStatus.REJECTED ? StoreRejectReason.TOO_BUSY
-                : null, "VND", new BigDecimal("32000"), null, List.of(new StoreOrderView.Line("TS-M", "Tee", "M", 2,
+                NOW.plusSeconds(120), null, null, null, NOW.minusSeconds(60), NOW.minusSeconds(30), null, null,
+                status == OrderStatus.REJECTED ? StoreRejectReason.TOO_BUSY : null,
+                status == OrderStatus.CANCELLED ? "CUSTOMER_CANCELLED" : null, "VND", new BigDecimal("32000"), null, List.of(new StoreOrderView.Line("TS-M", "Tee", "M", 2,
                 new BigDecimal("10000"), new BigDecimal("20000"), "no ice"),
                 new StoreOrderView.Line("TS-L", "Tee", "L", 1, new BigDecimal("12000"), new BigDecimal("12000"), null)));
     }
@@ -307,5 +313,44 @@ class StoreOrderControllerTest {
         for (Object printed : new Object[]{view, new StoreOrderRestMapper().toResponse(view)}) {
             assertThat(printed.toString()).contains("sku=TS-M", "note=[redacted]", "note=null").doesNotContain("no ice");
         }
+    }
+
+    @Test
+    @DisplayName("preparing and ready: each path names its step; the times and the cancel reason are in the answer")
+    void preparation() throws Exception {
+        when(advanceOrder.advance(ref(), PreparationStep.PREPARING, ACTOR)).thenReturn(view(OrderStatus.PREPARING));
+        when(advanceOrder.advance(ref(), PreparationStep.READY, ACTOR)).thenReturn(view(OrderStatus.CANCELLED));
+        mvc.perform(post(BASE + "/" + ORDER + "/prepare")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PREPARING"))
+                .andExpect(jsonPath("$.preparingAt").value("2026-11-26T09:59:00Z"))
+                .andExpect(jsonPath("$.readyAt").value("2026-11-26T09:59:30Z"))
+                .andExpect(jsonPath("$.cancelReason").isEmpty());
+        mvc.perform(post(BASE + "/" + ORDER + "/ready")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cancelReason").value("CUSTOMER_CANCELLED"));
+    }
+
+    @Test
+    @DisplayName("preparing and ready refused: 409 with its code; an id that is no UUID: 400")
+    void preparationRefused() throws Exception {
+        for (PreparationCheck check : new PreparationCheck[]{PreparationCheck.NOT_ACCEPTED, PreparationCheck.REJECTED,
+                PreparationCheck.CANCELLED}) {
+            StoreDecisionException e = StoreDecisionException.preparation(check);
+            doThrow(e).when(advanceOrder).advance(ref(), PreparationStep.READY, ACTOR);
+            assertErrorResponse(mvc.perform(post(BASE + "/" + ORDER + "/ready")).andReturn(), 409, e.getCode());
+        }
+        assertErrorResponse(mvc.perform(post(BASE + "/not-an-id/prepare")).andReturn(), 400, null, "not-an-id");
+    }
+
+    @Test
+    @DisplayName("the lists of open and ended orders are passed on with their cursor; a cursor of another list: 400")
+    void newLists() throws Exception {
+        StoreOrderCursor open = new StoreOrderCursor(StoreOrderList.OPEN, NOW, ORDER);
+        when(listOrders.list(any())).thenReturn(new StoreOrderPage(List.of(view(OrderStatus.READY)), open, NOW));
+        String next = StoreOrderCursorCodec.encode(open);
+        mvc.perform(get(BASE).param("status", "OPEN").param("after", next)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextCursor").value(next));
+        mvc.perform(get(BASE).param("status", "ENDED")).andExpect(status().isOk());
+        assertErrorResponse(mvc.perform(get(BASE).param("status", "ENDED").param("after", next)).andReturn(), 400,
+                "VALIDATION_FAILED", next);
     }
 }
