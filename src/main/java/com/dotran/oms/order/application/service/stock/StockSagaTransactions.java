@@ -16,6 +16,7 @@ import com.dotran.oms.order.application.repository.OrderTransition;
 import com.dotran.oms.order.application.repository.OutboxEventRepository;
 import com.dotran.oms.order.application.repository.StoreDayCounterRepository;
 import com.dotran.oms.order.application.repository.TransactionTimeoutRepository;
+import com.dotran.oms.order.application.service.delivery.DeliveryBookings;
 import com.dotran.oms.order.application.service.stock.StockSagaFailure.CheckoutRef;
 import com.dotran.oms.order.application.service.stock.StockSagaFailure.OrderRef;
 import com.dotran.oms.order.application.usecase.stock.HandleStockReplyUseCase.Outcome;
@@ -49,8 +50,8 @@ import java.util.stream.Collectors;
  * The stock saga's write transactions (ADR 0006, ADR 0007), in their own bean so the proxy applies
  * {@code @Transactional}. One transaction per reply: lock the checkout, then its orders in id order, check the reply
  * against the locked order, move the order out of the one state the reply answers, and decide the checkout in the same
- * transaction. Lock order everywhere: checkouts → orders (id order) → store_day_counters (store id order). Lock 2 s,
- * statement 3 s, transaction 10 s (5 s for the defer writes and the gauge read). The two jobs call the methods below
+ * transaction. Lock order everywhere: checkouts → orders (id order) → deliveries → store_day_counters (store id order).
+ * Lock 2 s, statement 3 s, transaction 10 s (5 s for the defer writes and the gauge read). The two jobs call the methods below
  * one row (or one batch) per transaction, so SKIP LOCKED splits the work between instances.
  */
 @Service
@@ -81,6 +82,7 @@ public class StockSagaTransactions {
     private final StockSagaProperties properties;
     private final AcceptanceProperties acceptance;
     private final SagaMetrics metrics;
+    private final DeliveryBookings bookings;
     private final Clock clock;
 
     /** One inventory reply, all of it in this transaction; a mismatching reply throws and writes nothing. */
@@ -314,8 +316,8 @@ public class StockSagaTransactions {
 
     /**
      * Stock confirmed (BR-ORD-16): the store can see the order from now on. A store with auto-accept (snapshotted at
-     * placement, decision Q-D) accepts it in the same step: ACCEPTED/CONFIRMED, one history row (SYSTEM, AUTO_ACCEPT).
-     * Otherwise the order waits for the store until {@code now + window} (PLACED/CONFIRMED, no history row: the status
+     * placement, decision Q-D) accepts it in the same step: ACCEPTED/CONFIRMED, one history row (SYSTEM, AUTO_ACCEPT),
+     * its delivery ordered. Otherwise the order waits for the store until {@code now + window} (PLACED/CONFIRMED, no history row: the status
      * stays). Nothing goes to inventory either way: the stock was confirmed at placement.
      */
     private boolean confirmed(Order order, Instant now) {
@@ -330,6 +332,7 @@ public class StockSagaTransactions {
                 StockState.CONFIRMED, now, b -> b.confirmedAt(now).acceptedAt(now).decidedAt(now)
                         .promisedReadyAt(order.acceptance().promisedReadyAt(now)).reason(AUTO_ACCEPT));
         if (moved) {
+            bookings.accepted(order, now);
             metrics.accepted("SYSTEM");
             log.info("Order accepted: orderId={} merchantId={} storeId={} actor=SYSTEM reason={}",
                     order.id().getValue(), order.merchantId().getValue(), order.storeId().getValue(), AUTO_ACCEPT);

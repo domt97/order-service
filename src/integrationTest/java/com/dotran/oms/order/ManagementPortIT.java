@@ -39,9 +39,11 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.kafka.place-checkout.enabled=false",
         "app.kafka.stock-replies.enabled=false",
         "app.kafka.merchant-members.enabled=false",
-        // This context stays open: a second run of its jobs would take rows of the tests that follow.
+        // This context stays open: a second run of its jobs would take rows of the tests that follow, or deadlock with
+        // their TRUNCATE. Every job's delay belongs here.
         "app.stock.job-delay=PT1H",
         "app.acceptance.job.delay=PT1H",
+        "app.delivery.job.delay=PT1H",
         // The quotes are off as committed and there is no delivery partner: the service starts all the same.
         "app.delivery-quotes.purge.delay=PT1H",
         "app.delivery-quotes.purge.initial-delay=PT1H"

@@ -3,6 +3,7 @@ package com.dotran.oms.order.infrastructure.config;
 import com.dotran.oms.order.application.client.DeliveryPartnerClient;
 import com.dotran.oms.order.infrastructure.client.MockDeliveryPartnerClient;
 import com.dotran.oms.order.infrastructure.client.MockDeliveryProperties;
+import com.dotran.oms.order.infrastructure.client.NoDeliveryPartnerClient;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,8 +13,8 @@ import org.springframework.core.env.Environment;
 import java.util.List;
 
 /**
- * Which delivery partner answers. Only the profile {@code mock-delivery} brings the mock and its fees, so the mock never
- * prices real orders by accident. Without it there is no partner, and the service does not start with a setting on that
+ * Which delivery partner answers. Only the profile {@code mock-delivery} brings the mock with its fees and its reports
+ * ({@link MockDeliveryJobConfig}), so the mock never touches real orders by accident. Without it there is no partner, and the service does not start with a setting on that
  * needs one.
  */
 @Configuration(proxyBeanMethods = false)
@@ -46,8 +47,7 @@ public class DeliveryPartnerConfig {
                             + "profile " + MOCK + ".");
                 }
             }
-            return (pickUp, dropOff, currency, timeLeft) ->
-                    new DeliveryPartnerClient.Unavailable("no delivery partner configured");
+            return new NoDeliveryPartnerClient();
         }
     }
 }

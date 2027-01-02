@@ -21,15 +21,18 @@ public record StoreOrderResponse(
         @Schema(description = "acceptedAt + the store's preparation time; null without one") Instant promisedReadyAt,
         @Schema(description = "When staff said so; null when the step was skipped") Instant preparingAt,
         Instant readyAt,
-        @Schema(description = "When the driver took the goods; always null until the delivery is built") Instant pickedUpAt,
+        @Schema(description = "When the driver took the goods, if the partner said so") Instant pickedUpAt,
         @Schema(description = "Rejected, cancelled, delivered or not delivered") Instant endedAt,
         @Schema(allowableValues = {"OUT_OF_STOCK", "TOO_BUSY", "STORE_CLOSING", "OTHER", "ACCEPT_TIMEOUT"})
         String rejectReason,
-        @Schema(description = "Why it was cancelled", allowableValues = {"CUSTOMER_CANCELLED", "STOCK_NOT_CONFIRMED"})
+        @Schema(description = "Why it was cancelled", allowableValues = {"CUSTOMER_CANCELLED"})
         String cancelReason,
         String currency,
         BigDecimal itemsTotal,
         @Schema(description = "What the customer pays for the delivery, on top of itemsTotal; null on an order from before fees were kept") BigDecimal deliveryFee,
+        @Schema(description = "While the order waits for its driver: SEARCHING = not found after several tries, it is tried "
+                + "again; REFUSED = the partner does not take the order, nobody tries again. Else null",
+                allowableValues = {"SEARCHING", "REFUSED"}) String driver,
         List<Line> lines) {
 
     public record Line(String sku, String productName, String skuName, int quantity, BigDecimal unitPrice,

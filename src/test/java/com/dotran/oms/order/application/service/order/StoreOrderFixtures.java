@@ -59,6 +59,7 @@ final class StoreOrderFixtures {
 
     static StoreOrderView view(Order o) {
         return new StoreOrderView(o.id().getValue(), o.orderNumber(), o.status(), o.placedAt(), o.confirmedAt(),
-                o.acceptance().acceptDueAt(), null, null, null, null, null, null, null, null, null, o.currency(), o.itemsTotal(), null, List.of());
+                o.acceptance().acceptDueAt(), null, null, null, null, null, null, null, null, null,
+                o.currency(), o.itemsTotal(), null, null, List.of());
     }
 }

@@ -68,12 +68,12 @@ class CoreProfileConfigTest {
     }
 
     @Test
-    @DisplayName("pool 30, scheduler pool 4 (one per job), actuator exposes health and metrics only, on port 9068")
+    @DisplayName("pool 30, scheduler pool 6 (one per job), actuator exposes health and metrics only, on port 9068")
     void poolsAndActuator() {
         runner.run(context -> {
             Environment env = context.getEnvironment();
             assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("30");
-            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("4");
+            assertThat(env.getProperty("spring.task.scheduling.pool.size")).isEqualTo("6");
             assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
             assertThat(env.getProperty("management.server.port")).isEqualTo("9068");
             assertThat(env.getProperty("app.logging.http.enabled")).as("it prints every parameter").isEqualTo("false");

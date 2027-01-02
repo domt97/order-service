@@ -2,7 +2,8 @@ package com.dotran.oms.order.domain.enums;
 
 /**
  * Order statuses with third-party delivery, COD only (BR-ORD-06): the MVP never enters AWAITING_PAYMENT or EXPIRED, so
- * they are not listed. DELIVERING, DELIVERED, COMPLETED and DELIVERY_FAILED come with the delivery.
+ * they are not listed. The partner's reports write DELIVERING, DELIVERED and DELIVERY_FAILED; COMPLETED comes with the
+ * comparison of the cash.
  */
 public enum OrderStatus {
     PENDING, PLACED, ACCEPTED, PREPARING, READY, DELIVERING, DELIVERED, COMPLETED,

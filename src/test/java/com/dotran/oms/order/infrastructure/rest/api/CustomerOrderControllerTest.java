@@ -95,7 +95,7 @@ class CustomerOrderControllerTest {
     private static CustomerOrderView view(DeliverySnapshot delivery) {
         return new CustomerOrderView(ORDER, CUSTOMER, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 "Ben Thanh", "HCM01-261126-001", OrderStatus.CANCELLED, "STOCK_NOT_CONFIRMED", NOW.minusSeconds(60), null,
-                null, null, NOW, "VND", new BigDecimal("32000"), new BigDecimal("25000"), delivery,
+                null, null, NOW.minusSeconds(30), NOW.minusSeconds(20), NOW, NOW.plusSeconds(1), "VND", new BigDecimal("32000"), new BigDecimal("25000"), delivery,
                 List.of(new CustomerOrderView.Line("TS-M", "Tee", null, 2, new BigDecimal("16000"),
                         new BigDecimal("32000"), "ring the bell")));
     }
@@ -117,6 +117,10 @@ class CustomerOrderControllerTest {
                 .andExpect(jsonPath("$.orders[0].customerId").value(CUSTOMER.toString()))
                 .andExpect(jsonPath("$.orders[0].status").value("CANCELLED"))
                 .andExpect(jsonPath("$.orders[0].canCancel").value(false))
+                .andExpect(jsonPath("$.orders[0].readyAt").value(NOW.minusSeconds(30).toString()))
+                .andExpect(jsonPath("$.orders[0].pickedUpAt").value(NOW.minusSeconds(20).toString()))
+                .andExpect(jsonPath("$.orders[0].cancelledAt").value(NOW.toString()))
+                .andExpect(jsonPath("$.orders[0].endedAt").value(NOW.plusSeconds(1).toString()))
                 .andExpect(jsonPath("$.orders[0].reason").value("STOCK_NOT_CONFIRMED"))
                 .andExpect(jsonPath("$.orders[0].storeName").value("Ben Thanh"))
                 .andExpect(jsonPath("$.orders[0].total").value(57000))

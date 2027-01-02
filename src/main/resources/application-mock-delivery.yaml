@@ -6,3 +6,16 @@ app:
       # A flat fee per order and store currency. A store in a currency without a fee gets DELIVERY_UNAVAILABLE.
       fees:
         VND: 25000
+      # false: no call reaches the partner (no fee, no booking, no report), as if it were down.
+      available: true
+      # true: every booking is refused for good.
+      refuse: false
+      # How every delivery ends: DELIVERED, FAILED (after the pick-up) or FAILED_BEFORE_PICK_UP.
+      outcome: DELIVERED
+      # Picked up this long after the store said "ready", delivered (or failed) this long after the pick-up.
+      pick-up-after: PT30S
+      deliver-after: PT60S
+      # Set it, e.g. to PT60S, and the driver comes this long after the accept although the store never said "ready".
+      # pick-up-without-ready:
+      # The pause between two looks for orders to report on.
+      job-delay: PT5S

@@ -31,9 +31,9 @@ spring:
     password: ${DB_PASSWORD:postgres}
 
     hikari:
-      # 30: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 4 job threads each hold one
+      # 30: up to 7 listener threads (PlaceCheckout + 5 replies + MerchantMemberChanged) and 6 job threads each hold one
       # connection at a time, and up to 10 delivery quotes (app.delivery-quotes.max-in-progress; one short transaction
-      # each). 9 stay for the store's and the customer's REST calls, by-key/expire and the health check. All pools together must fit
+      # each). 7 stay for the store's and the customer's REST calls, by-key/expire and the health check. All pools together must fit
       # Postgres' max_connections (oms-workspace open question 92).
       maximum-pool-size: 30
       minimum-idle: 5
@@ -74,10 +74,11 @@ spring:
 
   task:
     scheduling:
-      # Four jobs (reserve timeout, stock command re-send, accept deadline, delivery quote purge): one thread each, so a
-      # slow run of one never delays the others.
+      # Six jobs (reserve timeout, stock command re-send, accept deadline, delivery quote purge, delivery booking and, only
+      # with the profile mock-delivery, the mock partner's reports): one thread each, so a slow run of one never delays the
+      # others.
       pool:
-        size: 4
+        size: 6
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -107,7 +108,7 @@ app:
   kafka:
     place-checkout:
       # Off until the go-live gates are built (D1: ADR 0007, ADR 0011 part B). Missing: cancel of an
-      # accepted order, the delivery up to DELIVERED with the reconciliation of its cash, the confirmed email and forgot
+      # accepted order, a real delivery partner, the reconciliation of the delivery's cash, the confirmed email and forgot
       # password. An accepted order holds its stock sold and nothing can cancel it.
       # Also gates the PlaceCheckout.DLT topic bean.
       # Poll sizing (max.poll.records=1 on the listener), each use of the database + 15 s socketTimeout: worst case per
@@ -161,6 +162,24 @@ app:
       delay: ${DELIVERY_QUOTES_PURGE_DELAY:PT1H}
       batch-size: ${DELIVERY_QUOTES_PURGE_BATCH_SIZE:500}
       run-budget: ${DELIVERY_QUOTES_PURGE_RUN_BUDGET:PT5S}
+  delivery:
+    # The booking of accepted orders with the delivery partner (BR-FUL-03).
+    # One call to the partner at most. No connection is held while it runs.
+    call-timeout: ${DELIVERY_CALL_TIMEOUT:PT10S}
+    # A row stays this long with the instance that calls; after a crash it is booked again then, with the same order id.
+    # At least twice the call-timeout: the write of the answer comes after the call (up to 20 s wait for a connection).
+    lease: ${DELIVERY_LEASE:PT60S}
+    # After a failed call again after retry-initial, doubling up to retry-max; never given up.
+    retry-initial: ${DELIVERY_RETRY_INITIAL:PT30S}
+    retry-max: ${DELIVERY_RETRY_MAX:PT10M}
+    job:
+      # false, or no delivery partner: runs still refresh the gauges (order.delivery.*.seconds) but book nothing.
+      enabled: ${DELIVERY_JOB_ENABLED:true}
+      delay: ${DELIVERY_JOB_DELAY:PT5S}
+      # A run starts no further call after this.
+      run-budget: ${DELIVERY_JOB_RUN_BUDGET:PT5S}
+      # How often it looks for accepted orders without a delivery (accepted by an instance that knew none).
+      missing-delay: ${DELIVERY_JOB_MISSING_DELAY:PT1M}
   stock:
     # D3: a PENDING checkout waits this long for every store's reserve reply (much shorter than the 15-min hold).
     reserve-timeout: ${STOCK_RESERVE_TIMEOUT:PT150S}

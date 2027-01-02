@@ -15,7 +15,8 @@ public class StoreOrderRestMapper {
                 v.preparingAt(), v.readyAt(), v.pickedUpAt(), v.endedAt(),
                 v.rejectReason() == null ? null : v.rejectReason().name(),
                 v.cancelReason(), v.currency(), v.itemsTotal(),
-                v.deliveryFee(), v.lines().stream().map(l -> new StoreOrderResponse.Line(l.sku(), l.productName(),
+                v.deliveryFee(), v.driver() == null ? null : v.driver().name(),
+                v.lines().stream().map(l -> new StoreOrderResponse.Line(l.sku(), l.productName(),
                         l.skuName(), l.quantity(), l.unitPrice(), l.lineTotal(), l.note())).toList());
     }
 

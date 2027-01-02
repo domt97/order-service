@@ -95,6 +95,10 @@ public class OrderPersistenceAdapter implements OrderRepository {
             WHERE id = :id AND merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
             FOR UPDATE
             """;
+    private static final String LOCK = "SELECT " + COLUMNS + """
+            FROM orders WHERE id = :id AND merchant_id = :merchantId
+            FOR UPDATE
+            """;
     private static final String LOCK_PLACED = "SELECT " + COLUMNS + """
             FROM orders
             WHERE id = :id AND customer_id = :customerId AND placed_at IS NOT NULL
@@ -141,6 +145,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 cancel_reason = COALESCE(CAST(:cancelReason AS varchar), cancel_reason),
                 preparing_at = COALESCE(CAST(:preparingAt AS timestamptz), preparing_at),
                 ready_at = COALESCE(CAST(:readyAt AS timestamptz), ready_at),
+                picked_up_at = COALESCE(picked_up_at, CAST(:pickedUpAt AS timestamptz)),
                 ended_at = COALESCE(CAST(:endedAt AS timestamptz), ended_at),
                 updated_at = :now
             WHERE id = :id AND merchant_id = :merchantId AND checkout_id = :checkoutId
@@ -214,6 +219,13 @@ public class OrderPersistenceAdapter implements OrderRepository {
     }
 
     @Override
+    public Optional<Order> lock(OrderId id, MerchantId merchantId) {
+        return withLines(jdbc.query(LOCK, new MapSqlParameterSource()
+                .addValue("id", id.getValue())
+                .addValue("merchantId", merchantId.getValue()), (rs, i) -> row(rs))).stream().findFirst();
+    }
+
+    @Override
     public Optional<Order> lockPlaced(OrderId id, CustomerId customerId) {
         return withLines(jdbc.query(LOCK_PLACED, new MapSqlParameterSource()
                 .addValue("id", id.getValue())
@@ -260,6 +272,7 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("cancelReason", t.cancelReason() == null ? null : t.cancelReason().name())
                 .addValue("preparingAt", offset(t.preparingAt()))
                 .addValue("readyAt", offset(t.readyAt()))
+                .addValue("pickedUpAt", offset(t.pickedUpAt()))
                 .addValue("endedAt", offset(t.endedAt()))
                 .addValue("storeId", t.storeId() == null ? null : t.storeId().getValue())
                 .addValue("dueAfter", offset(t.dueAfter()))

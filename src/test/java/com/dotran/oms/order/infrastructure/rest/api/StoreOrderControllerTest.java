@@ -21,6 +21,7 @@ import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
+import com.dotran.oms.order.domain.enums.DriverSearch;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.PreparationCheck;
 import com.dotran.oms.order.domain.enums.PreparationStep;
@@ -113,8 +114,9 @@ class StoreOrderControllerTest {
         return new StoreOrderView(ORDER, "HCM01-261126-001", status, NOW.minusSeconds(400), NOW.minusSeconds(180),
                 NOW.plusSeconds(120), null, null, null, NOW.minusSeconds(60), NOW.minusSeconds(30), null, null,
                 status == OrderStatus.REJECTED ? StoreRejectReason.TOO_BUSY : null,
-                status == OrderStatus.CANCELLED ? "CUSTOMER_CANCELLED" : null, "VND", new BigDecimal("32000"), null, List.of(new StoreOrderView.Line("TS-M", "Tee", "M", 2,
-                new BigDecimal("10000"), new BigDecimal("20000"), "no ice"),
+                status == OrderStatus.CANCELLED ? "CUSTOMER_CANCELLED" : null, "VND", new BigDecimal("32000"), null,
+                status == OrderStatus.PREPARING ? DriverSearch.SEARCHING : null,
+                List.of(new StoreOrderView.Line("TS-M", "Tee", "M", 2, new BigDecimal("10000"), new BigDecimal("20000"), "no ice"),
                 new StoreOrderView.Line("TS-L", "Tee", "L", 1, new BigDecimal("12000"), new BigDecimal("12000"), null)));
     }
 
@@ -324,8 +326,10 @@ class StoreOrderControllerTest {
                 .andExpect(jsonPath("$.status").value("PREPARING"))
                 .andExpect(jsonPath("$.preparingAt").value("2026-11-26T09:59:00Z"))
                 .andExpect(jsonPath("$.readyAt").value("2026-11-26T09:59:30Z"))
+                .andExpect(jsonPath("$.driver").value("SEARCHING"))
                 .andExpect(jsonPath("$.cancelReason").isEmpty());
         mvc.perform(post(BASE + "/" + ORDER + "/ready")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.driver").isEmpty())
                 .andExpect(jsonPath("$.cancelReason").value("CUSTOMER_CANCELLED"));
     }
 

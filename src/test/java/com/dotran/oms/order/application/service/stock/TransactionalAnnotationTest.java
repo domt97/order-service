@@ -51,6 +51,21 @@ class TransactionalAnnotationTest {
     }
 
     @Test
+    @DisplayName("delivery: the booking run is not @Transactional (no connection during the partner's call); its writes and a report 5 s")
+    void deliveryBoundaries() throws Exception {
+        Class<?> run = com.dotran.oms.order.application.service.delivery.BookDeliveriesService.class;
+        assertThat(run.getAnnotation(Transactional.class)).isNull();
+        assertThat(Arrays.stream(run.getDeclaredMethods()).map(m -> m.getAnnotation(Transactional.class)))
+                .allMatch(a -> a == null);
+        Class<?> writes = com.dotran.oms.order.application.service.delivery.DeliveryBookingTransactions.class;
+        assertThat(Arrays.stream(writes.getDeclaredMethods()).filter(m -> java.lang.reflect.Modifier.isPublic(m.getModifiers())))
+                .hasSize(6).allMatch(m -> m.getAnnotation(Transactional.class).timeout() == 5);
+        assertThat(com.dotran.oms.order.application.service.delivery.ApplyDeliveryReportService.class
+                .getMethod("apply", com.dotran.oms.order.application.command.delivery.ApplyDeliveryReportCmd.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
+    }
+
+    @Test
     @DisplayName("store and customer REST: reads read-only and writes 5 s; the shared reject needs the caller's transaction")
     void storeBoundaries() throws Exception {
         Class<?> query = com.dotran.oms.order.application.service.order.StoreOrderQueryService.class;

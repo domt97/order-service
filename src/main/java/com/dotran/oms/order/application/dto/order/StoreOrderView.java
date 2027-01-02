@@ -1,5 +1,6 @@
 package com.dotran.oms.order.application.dto.order;
 
+import com.dotran.oms.order.domain.enums.DriverSearch;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 
@@ -11,7 +12,8 @@ import java.util.UUID;
 /**
  * An order as its store sees it: read by its own query, which selects no delivery column (decision Q-E, BR-ORD-15).
  * {@code decidedAt} and {@code endedAt} are sort keys of its lists ({@link StoreOrderCursor}).
- * {@code pickedUpAt} is always null before the delivery is built.
+ * {@code pickedUpAt} is null when the partner never reported it. {@code driver} tells that no driver was found, only while the
+ * order waits for one; null otherwise.
  * {@code cancelReason} is a {@code CancelReason} code as stored: a newer instance may write one this one does not know. A line's {@code note} is what the shopper wrote for the store's
  * staff (BR-CRT-09), null without one.
  */
@@ -19,7 +21,7 @@ public record StoreOrderView(UUID id, String orderNumber, OrderStatus status, In
                              Instant acceptDueAt, Instant acceptedAt, Instant promisedReadyAt, Instant decidedAt,
                              Instant preparingAt, Instant readyAt, Instant pickedUpAt, Instant endedAt,
                              StoreRejectReason rejectReason, String cancelReason, String currency, BigDecimal itemsTotal,
-                             BigDecimal deliveryFee, List<Line> lines) {
+                             BigDecimal deliveryFee, DriverSearch driver, List<Line> lines) {
 
     public StoreOrderView {
         lines = List.copyOf(lines);

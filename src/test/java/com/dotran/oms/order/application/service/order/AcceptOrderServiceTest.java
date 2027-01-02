@@ -1,6 +1,7 @@
 package com.dotran.oms.order.application.service.order;
 
 import com.dotran.oms.order.application.service.access.StoreAccessGuard;
+import com.dotran.oms.order.application.service.delivery.DeliveryBookings;
 import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.order.application.metrics.SagaMetrics;
@@ -41,12 +42,14 @@ class AcceptOrderServiceTest {
     private final OrderRepository orders = mock(OrderRepository.class);
     private final StoreOrderViewRepository views = mock(StoreOrderViewRepository.class);
     private final SagaMetrics metrics = mock(SagaMetrics.class);
+    private final DeliveryBookings bookings = mock(DeliveryBookings.class);
     private final StoreAccessGuard guard = mock(StoreAccessGuard.class);
     private static final UserId ACTOR = UserId.of("kc-hoa");
     private Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private AcceptOrderService service() {
-        return new AcceptOrderService(orders, views, mock(TransactionTimeoutRepository.class), metrics, guard, clock);
+        return new AcceptOrderService(orders, views, mock(TransactionTimeoutRepository.class), metrics, bookings, guard,
+                clock);
     }
 
     private Order given(Order o) {
@@ -66,6 +69,7 @@ class AcceptOrderServiceTest {
         Order o = given(awaiting());
         assertThat(service().accept(ref(o), ACTOR).id()).isEqualTo(o.id().getValue());
 
+        verify(bookings).accepted(o, NOW);
         ArgumentCaptor<OrderTransition> t = ArgumentCaptor.forClass(OrderTransition.class);
         verify(orders).transition(t.capture());
         assertThat(t.getValue().fromStatus()).isEqualTo(OrderStatus.PLACED);

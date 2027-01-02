@@ -14,7 +14,8 @@ public final class CustomerOrderRestMapper {
     public static CustomerOrderResponse toResponse(CustomerOrderView v) {
         return new CustomerOrderResponse(v.id(), v.customerId(), v.orderNumber(), v.checkoutId(), v.merchantId(),
                 v.storeId(), v.storeName(), v.status().name(), v.reason(), v.placedAt(), v.acceptDueAt(),
-                v.acceptedAt(), v.promisedReadyAt(), v.cancelledAt(), v.canCancel(), v.currency(), v.itemsTotal(), v.deliveryFee(),
+                v.acceptedAt(), v.promisedReadyAt(), v.readyAt(), v.pickedUpAt(),
+                v.cancelledAt(), v.endedAt(), v.canCancel(), v.currency(), v.itemsTotal(), v.deliveryFee(),
                 v.total(), v.lines().stream().map(l -> new CustomerOrderResponse.Line(l.sku(), l.productName(),
                         l.skuName(), l.quantity(), l.unitPrice(), l.lineTotal(), l.note())).toList(),
                 delivery(v.delivery()));

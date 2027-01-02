@@ -6,6 +6,8 @@ import com.dotran.oms.core.domain.id.OrderId;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.CustomerCancelCheck;
+import com.dotran.oms.order.domain.enums.DeliveryReportCheck;
+import com.dotran.oms.order.domain.enums.DeliveryReportType;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.PreparationCheck;
 import com.dotran.oms.order.domain.enums.PreparationStep;
@@ -153,6 +155,21 @@ public record Order(OrderId id, CheckoutId checkoutId, CustomerId customerId, Me
             case REJECTED -> PreparationCheck.REJECTED;
             case CANCELLED -> PreparationCheck.CANCELLED;
             case PENDING -> throw new IllegalStateException("Never placed: orderId=" + id.getValue());
+        };
+    }
+
+    /** What a report of the delivery partner would do. An order that was never accepted has no delivery. */
+    public DeliveryReportCheck reportCheck(DeliveryReportType report) {
+        boolean pickUp = report == DeliveryReportType.PICKED_UP;
+        return switch (status) {
+            case ACCEPTED, PREPARING, READY -> DeliveryReportCheck.APPLY;
+            case DELIVERING -> pickUp ? DeliveryReportCheck.REPEATED : DeliveryReportCheck.APPLY;
+            case DELIVERED, COMPLETED -> pickUp ? DeliveryReportCheck.LATE_PICK_UP
+                    : report == DeliveryReportType.DELIVERED ? DeliveryReportCheck.REPEATED : DeliveryReportCheck.CONTRADICTING;
+            case DELIVERY_FAILED -> pickUp ? DeliveryReportCheck.LATE_PICK_UP
+                    : report == DeliveryReportType.FAILED ? DeliveryReportCheck.REPEATED : DeliveryReportCheck.CONTRADICTING;
+            case CANCELLED -> DeliveryReportCheck.AFTER_CANCEL;
+            case PENDING, PLACED, REJECTED -> throw new IllegalStateException("Never accepted: orderId=" + id.getValue());
         };
     }
 

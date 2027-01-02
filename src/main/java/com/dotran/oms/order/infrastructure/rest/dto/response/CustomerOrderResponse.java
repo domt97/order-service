@@ -19,7 +19,8 @@ public record CustomerOrderResponse(
         UUID storeId,
         @Schema(description = "As it was when the order was placed; null on an order from before it was kept")
         String storeName,
-        @Schema(allowableValues = {"PLACED", "ACCEPTED", "REJECTED", "CANCELLED"}) String status,
+        @Schema(allowableValues = {"PLACED", "ACCEPTED", "PREPARING", "READY", "DELIVERING", "DELIVERED", "COMPLETED",
+                "DELIVERY_FAILED", "REJECTED", "CANCELLED"}) String status,
         @Schema(description = "Why it was rejected or cancelled, else null: OUT_OF_STOCK, TOO_BUSY, STORE_CLOSING, OTHER "
                 + "(the store), ACCEPT_TIMEOUT (the store did not answer), STOCK_NOT_CONFIRMED, CUSTOMER_CANCELLED. "
                 + "Codes may be added") String reason,
@@ -28,7 +29,11 @@ public record CustomerOrderResponse(
                 + "auto-accepted order") Instant acceptDueAt,
         Instant acceptedAt,
         @Schema(description = "acceptedAt + the store's preparation time; null without one") Instant promisedReadyAt,
+        @Schema(description = "When the store said it is ready; null when it never did") Instant readyAt,
+        @Schema(description = "When the driver took the goods, if the partner said so") Instant pickedUpAt,
         @Schema(description = "Can be null on a cancelled order") Instant cancelledAt,
+        @Schema(description = "Rejected, cancelled, delivered or not delivered; null on an order that ended before its store "
+                + "could see it: then cancelledAt") Instant endedAt,
         @Schema(description = "The store has not accepted yet: the customer may cancel") boolean canCancel,
         String currency,
         BigDecimal itemsTotal,

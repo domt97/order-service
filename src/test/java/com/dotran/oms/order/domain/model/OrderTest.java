@@ -70,7 +70,7 @@ class OrderTest {
     private static final Instant DUE = Instant.parse("2026-11-26T10:05:00Z");
 
     /** An order the store could see (confirmed), in the given state and with the given store reject reason. */
-    private static Order seen(OrderStatus status, StockState stock, StoreRejectReason reason) {
+    static Order seen(OrderStatus status, StockState stock, StoreRejectReason reason) {
         Order o = Order.pending(CheckoutId.newId(), CustomerId.of(UUID.randomUUID()), MerchantId.of(UUID.randomUUID()),
                 StoreId.of(UUID.randomUUID()), "HCM01", "Ben Thanh", LocalDate.of(2026, 11, 26), "VND",
                 UUID.randomUUID(), new DeliveryFee(new BigDecimal("25000"), "VND"), DELIVERY,

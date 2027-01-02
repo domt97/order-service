@@ -39,7 +39,8 @@ public class CustomerOrderViewPersistenceAdapter implements CustomerOrderViewRep
     private static final String COLUMNS = """
             id, customer_id, checkout_id, merchant_id, store_id, store_name, order_number, status,
             COALESCE(reject_reason, cancel_reason, CASE WHEN status = 'CANCELLED' THEN release_reason END) AS reason,
-            placed_at, accept_due_at, accepted_at, promised_ready_at, cancelled_at, currency, items_total, delivery_fee_amount
+            placed_at, accept_due_at, accepted_at, promised_ready_at, ready_at, picked_up_at, cancelled_at,
+            ended_at, currency, items_total, delivery_fee_amount
             """;
     private static final String DELIVERY = """
             , recipient_name, phone, line1, line2, ward, district, city, postal_code, country
@@ -102,7 +103,10 @@ public class CustomerOrderViewPersistenceAdapter implements CustomerOrderViewRep
                 instant(rs.getObject("accept_due_at", OffsetDateTime.class)),
                 instant(rs.getObject("accepted_at", OffsetDateTime.class)),
                 instant(rs.getObject("promised_ready_at", OffsetDateTime.class)),
+                instant(rs.getObject("ready_at", OffsetDateTime.class)),
+                instant(rs.getObject("picked_up_at", OffsetDateTime.class)),
                 instant(rs.getObject("cancelled_at", OffsetDateTime.class)),
+                instant(rs.getObject("ended_at", OffsetDateTime.class)),
                 rs.getString("currency"), rs.getBigDecimal("items_total"), rs.getBigDecimal("delivery_fee_amount"),
                 null, List.of());
     }
@@ -119,7 +123,7 @@ public class CustomerOrderViewPersistenceAdapter implements CustomerOrderViewRep
             return new CustomerOrderView(order.id(), order.customerId(), order.checkoutId(), order.merchantId(),
                     order.storeId(), order.storeName(), order.orderNumber(), order.status(), order.reason(),
                     order.placedAt(), order.acceptDueAt(), order.acceptedAt(), order.promisedReadyAt(),
-                    order.cancelledAt(), order.currency(), order.itemsTotal(), order.deliveryFee(), delivery, lines);
+                    order.readyAt(), order.pickedUpAt(), order.cancelledAt(), order.endedAt(), order.currency(), order.itemsTotal(), order.deliveryFee(), delivery, lines);
         }
     }
 }

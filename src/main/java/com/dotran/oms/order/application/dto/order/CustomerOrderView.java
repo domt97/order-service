@@ -12,12 +12,14 @@ import java.util.UUID;
  * An order as its customer sees it (BR-FUL-02, BR-ORD-16), from the moment it was placed. {@code customerId} tells the
  * caller whose order it is. {@code reason} is why it was rejected or cancelled: a code of {@code StoreRejectReason} or
  * {@code CancelReason}, null otherwise. {@code storeName} and {@code deliveryFee} are null on orders from before both were
- * kept (V11), {@code cancelledAt} also on one cancelled by an older instance. {@code delivery} is read for one order only,
- * null in a list.
+ * kept (V11), {@code cancelledAt} also on one cancelled by an older instance. {@code readyAt} and {@code pickedUpAt} are null
+ * when nobody reported them, {@code endedAt} also when the order ended before its store could see it. {@code delivery} is read
+ * for one order only, null in a list.
  */
 public record CustomerOrderView(UUID id, UUID customerId, UUID checkoutId, UUID merchantId, UUID storeId, String storeName,
                                 String orderNumber, OrderStatus status, String reason, Instant placedAt,
-                                Instant acceptDueAt, Instant acceptedAt, Instant promisedReadyAt, Instant cancelledAt,
+                                Instant acceptDueAt, Instant acceptedAt, Instant promisedReadyAt, Instant readyAt,
+                                Instant pickedUpAt, Instant cancelledAt, Instant endedAt,
                                 String currency, BigDecimal itemsTotal, BigDecimal deliveryFee, DeliverySnapshot delivery,
                                 List<Line> lines) {
 

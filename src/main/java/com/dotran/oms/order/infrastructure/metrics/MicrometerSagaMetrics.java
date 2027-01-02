@@ -27,7 +27,7 @@ public class MicrometerSagaMetrics implements SagaMetrics {
 
     static final String PREFIX = "order.saga.";
     /** The jobs whose gauges exist from startup (value 0). */
-    static final String[] JOBS = {"reserve-timeout", "stock-resend", "accept-deadline"};
+    static final String[] JOBS = {"reserve-timeout", "stock-resend", "accept-deadline", "delivery-booking"};
 
     private final MeterRegistry registry;
     private final Clock clock;

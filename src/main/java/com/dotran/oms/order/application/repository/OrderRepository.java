@@ -36,6 +36,12 @@ public interface OrderRepository {
     Optional<Order> lockVisible(OrderId id, MerchantId merchantId, StoreId storeId);
 
     /**
+     * An accepted order the delivery partner reports on, with its lines, locked FOR UPDATE. Empty for another merchant's.
+     * Holds delivery data: never log it (BR-ORD-15).
+     */
+    Optional<Order> lock(OrderId id, MerchantId merchantId);
+
+    /**
      * The customer's own order, locked FOR UPDATE, with its lines. Empty when missing, another customer's or never placed
      * ({@code placed_at} null).
      */

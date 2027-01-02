@@ -44,7 +44,7 @@ class CustomerOrderQueryServiceTest {
     private static CustomerOrderView view(int minutesAgo, BigDecimal fee) {
         return new CustomerOrderView(UUID.randomUUID(), LAN.getValue(), UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), "Ben Thanh", "HCM01-261126-001", OrderStatus.PLACED, null,
-                NOW.minusSeconds(60L * minutesAgo), null, null, null, null, "VND", new BigDecimal("32000"), fee,
+                NOW.minusSeconds(60L * minutesAgo), null, null, null, null, null, null, null, "VND", new BigDecimal("32000"), fee,
                 new DeliverySnapshot("Lan", "0901234567", "81 Zed Street", null, null, null, "HCM", null, "VN"),
                 List.of(new CustomerOrderView.Line("TS-M", "Tee", "M", 1, new BigDecimal("32000"),
                         new BigDecimal("32000"), "ring the bell")));

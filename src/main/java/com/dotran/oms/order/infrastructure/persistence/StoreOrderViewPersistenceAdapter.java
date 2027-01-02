@@ -8,6 +8,7 @@ import com.dotran.oms.order.application.dto.order.StoreOrderCursor;
 import com.dotran.oms.order.application.dto.order.StoreOrderList;
 import com.dotran.oms.order.application.dto.order.StoreOrderView;
 import com.dotran.oms.order.application.repository.StoreOrderViewRepository;
+import com.dotran.oms.order.domain.enums.DriverSearch;
 import com.dotran.oms.order.domain.enums.OrderStatus;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
 import lombok.RequiredArgsConstructor;
@@ -42,7 +43,11 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
     private static final String COLUMNS = """
             id, order_number, status, placed_at, confirmed_at, accept_due_at, accepted_at, promised_ready_at,
             decided_at, preparing_at, ready_at, picked_up_at, ended_at, reject_reason, cancel_reason, currency, items_total,
-            delivery_fee_amount
+            delivery_fee_amount,
+            (SELECT CASE WHEN d.state = 'BOOK_REFUSED' THEN 'REFUSED'
+                         WHEN d.state = 'BOOK_DUE' AND d.attempts >= 3 THEN 'SEARCHING' END
+             FROM deliveries d
+             WHERE d.order_id = orders.id AND orders.status IN ('ACCEPTED', 'PREPARING', 'READY')) AS driver
             """;
     private static final String SCOPE = """
             merchant_id = :merchantId AND store_id = :storeId AND confirmed_at IS NOT NULL
@@ -133,11 +138,13 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
         });
         return rows.stream().map(r -> new StoreOrderView(r.id(), r.orderNumber(), r.status(), r.placedAt(),
                 r.confirmedAt(), r.acceptDueAt(), r.acceptedAt(), r.promisedReadyAt(), r.decidedAt(),
-                r.preparingAt(), r.readyAt(), r.pickedUpAt(), r.endedAt(), r.rejectReason(), r.cancelReason(), r.currency(), r.itemsTotal(), r.deliveryFee(), lines.get(r.id()))).toList();
+                r.preparingAt(), r.readyAt(), r.pickedUpAt(), r.endedAt(), r.rejectReason(), r.cancelReason(), r.currency(),
+                r.itemsTotal(), r.deliveryFee(), r.driver(), lines.get(r.id()))).toList();
     }
 
     private static StoreOrderView row(ResultSet rs) throws SQLException {
         String rejectReason = rs.getString("reject_reason");
+        String driver = rs.getString("driver");
         return new StoreOrderView(rs.getObject("id", UUID.class), rs.getString("order_number"),
                 OrderStatus.valueOf(rs.getString("status")),
                 instant(rs.getObject("placed_at", OffsetDateTime.class)),
@@ -153,6 +160,6 @@ public class StoreOrderViewPersistenceAdapter implements StoreOrderViewRepositor
                 rejectReason == null ? null : StoreRejectReason.valueOf(rejectReason),
                 rs.getString("cancel_reason"),
                 rs.getString("currency"), rs.getBigDecimal("items_total"), rs.getBigDecimal("delivery_fee_amount"),
-                List.of());
+                driver == null ? null : DriverSearch.valueOf(driver), List.of());
     }
 }

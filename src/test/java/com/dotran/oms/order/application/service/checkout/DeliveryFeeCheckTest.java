@@ -30,6 +30,9 @@ import static com.dotran.oms.order.support.Checkouts.MERCHANT;
 import static com.dotran.oms.order.support.Checkouts.NOW;
 import static com.dotran.oms.order.support.Checkouts.STORE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(OutputCaptureExtension.class)
 @DisplayName("DeliveryFeeCheck: the fee at placement is the one the customer was shown (BR-PRC-03)")
@@ -48,7 +51,9 @@ class DeliveryFeeCheckTest {
     }
 
     private static DeliveryFeeCheck.Result check(DeliveryPartnerClient.Answer answer, ShownQuote... shown) {
-        return new DeliveryFeeCheck((pickUp, dropOff, currency, timeLeft) -> answer,
+        DeliveryPartnerClient partner = mock(DeliveryPartnerClient.class);
+        when(partner.quote(any(), any(), any(), any())).thenReturn(answer);
+        return new DeliveryFeeCheck(partner,
                 new DeliveryQuoteProperties(null, null, null, null, Duration.ofHours(24), null))
                 .check(CMD, LINE_STORE, STORE_QUOTE, List.of(shown), Duration.ofSeconds(3));
     }

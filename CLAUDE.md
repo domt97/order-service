@@ -11,9 +11,9 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 ## Owns
 
-**Today: checkout intake and placement, the store's accept/reject, and its "preparing" and "ready"** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
+**Today: checkout intake and placement, the store's accept/reject, its "preparing" and "ready", and the delivery** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built;
-missing: cancel of an accepted order, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
+missing: cancel of an accepted order, a real delivery partner, the reconciliation of the delivery's cash, the confirmed email and
 forgot password (ADR 0007, ADR 0011 part B)), checks every store
 with stores-service's internal `order-quote` and its delivery fee with the partner, and answers a failing checkout with `CheckoutRejected` through
 `outbox_events` (connector `order-outbox-cdc`, `development` repo). A passing checkout is **placed**: a PENDING
@@ -21,11 +21,11 @@ checkout, one order per store (lines, delivery snapshot and fee, the store's nam
 one transaction. Inventory's five replies (listeners **on by default**, `app.kafka.stock-replies.enabled`, so a started
 saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
-staff accept or reject it over REST, and a job rejects it after the 5-minute window. Staff then say "preparing" and "ready". Four jobs: reserve timeout, the
-re-send of open Confirm/Release, the accept deadline, the delivery quote purge. Customers ask for the delivery fee per store before the checkout
+staff accept or reject it over REST, and a job rejects it after the 5-minute window. Staff then say "preparing" and "ready". The accept orders a
+driver from the partner, whose reports end the order (*Delivery*). Five jobs: reserve timeout, the
+re-send of open Confirm/Release, the accept deadline, the delivery quote purge, the delivery booking. Customers ask for the delivery fee per store before the checkout
 (**off by default**, `app.delivery-quotes.enabled`), read their own orders and cancel one the store has not accepted (*Customer orders*). cart-service ends its wait for an unanswered checkout with the
-internal `by-key/expire` (*Checkout expiry*). Planned: cancel of an accepted order, booking
-the delivery with the partner, COD reconciliation.
+internal `by-key/expire` (*Checkout expiry*). Planned: cancel of an accepted order, COD reconciliation.
 It also keeps a **local projection of stores-service's memberships** (`store_access`, ADR 0008) from
 `MerchantMemberChanged` (listener **on by default**, `app.kafka.merchant-members.enabled`); `StoreAccessGuard` reads it
 before every store-order call (*Security and store access*).
@@ -34,7 +34,7 @@ V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), th
 `orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
 `order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09), `checkouts.content_hash` and `causation_id`
 nullable for EXPIRED only (V9, `ck_checkouts_content`), `delivery_quotes` (V10), `orders.store_name` and the CHECK
-on its fee (V11; both are null on older orders), `orders.cancelled_at` and `cancel_reason` (V12), `preparing_at`, `ready_at`, `picked_up_at` and `ended_at` (V13). Port
+on its fee (V11; both are null on older orders), `orders.cancelled_at` and `cancel_reason` (V12), `preparing_at`, `ready_at`, `picked_up_at` and `ended_at` (V13), `deliveries` (V14). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
@@ -119,9 +119,9 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
 - **Cancelled by the customer before the Confirm was answered** (CANCELLED/CONFIRM_SENT): either answer brings the Release
   (`releaseCancelled`, `CUSTOMER_CANCELLED`): no accept, no second slot, `confirmed_at` stays null. The re-send job works by stock
   state, so it asks until inventory answers. An instance without this code ignores the answer; the next one brings it again.
-- **Lock order everywhere**: checkouts → orders (id order) → `store_day_counters` in `StoreOrder.BY_STORE_ID` order
+- **Lock order everywhere**: checkouts → orders (id order) → `deliveries` → `store_day_counters` in `StoreOrder.BY_STORE_ID` order
   (the uuid **string**, which is Postgres's uuid order; `UUID.compareTo` is not). Never take counters in order-id order.
-- **Jobs** (`infrastructure/job`, `fixedDelay` 10 s, scheduler pool 4, SKIP LOCKED so instances split the rows):
+- **Jobs** (`infrastructure/job`, `fixedDelay` 10 s, scheduler pool 6 (one thread per job, the mock partner's included), SKIP LOCKED so instances split the rows):
   `ReserveTimeoutService` (no work for 150 s after start; one checkout per transaction, ≤ 50 per run) and
   `StockCommandResendService` (batches of ≤ 50; re-send interval 150 s doubling to 10 min; ERROR + metric from attempt
   3; never gives up). Both services are **not** `@Transactional`; the run budget (5 s) is checked before each call. A
@@ -149,7 +149,7 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
 - **Writes** lock the order row by merchant and store (`lockVisible`, FOR UPDATE, lock 2 s, statement 3 s,
   transaction 5 s), decide on it (`Order.acceptCheck` / `rejectCheck`), then make a guarded update that also carries
   the store (`OrderTransition.storeDecision`) and, for accept, `accept_due_at > now`. A repeat of the same decision is
-  200 with nothing written (a repeated reject keeps the first code). Accept writes no counter and no message. Reject
+  200 with nothing written (a repeated reject keeps the first code). Accept writes no counter and no message, but the order's `deliveries` row. Reject
   (staff and job share `OrderDecisionTransactions.reject`) → REJECTED/RELEASE_SENT, `release_restock = true` (also for
   OUT_OF_STOCK, Q-H), `release_reason` STORE_REJECTED or ACCEPT_TIMEOUT, the daily slot back, one Release in the outbox;
   the re-send job repeats it. Staff may reject after the deadline until the job has.
@@ -159,7 +159,7 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   `ORDER_ACCEPTED`. A new status after the accept belongs in it, and in the predicate of the OPEN list and its index.
 - **`ended_at`** (V13) is written with every end of an order the store could see (`confirmed_at` set), by our clock: the ENDED list shows only
   orders that have it. Every new way to end an order must write it. An order ended by an instance older than V13 misses in that list until
-  the next migration repeats the backfill.
+  a migration repeats the backfill, as V14 does.
 - **Error codes** (API: renaming one is BREAKING): 409 `ACCEPT_WINDOW_CLOSED` (deadline passed, or rejected for it),
   `ORDER_REJECTED`, `ORDER_ACCEPTED`, `ORDER_NOT_ACCEPTABLE`, `ORDER_NOT_REJECTABLE`, `ORDER_NOT_ACCEPTED` and `ORDER_CANCELLED`
   (preparing, ready); 400 `VALIDATION_FAILED` (every
@@ -186,13 +186,34 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
 - **Cancel of an accepted order (later, Q-A)**: the TRANSITION update keeps `decided_at` with COALESCE, so ACCEPTED → CANCELLED must set it
   explicitly.
 
+### Delivery (`BookDeliveriesService`, `ApplyDeliveryReportService`, BR-FUL-03, ADR 0007)
+- **`deliveries`: one row per accepted order**, written in the transaction that accepts it (`DeliveryBookings.accepted`, staff and auto-accept): state
+  `BOOK_DUE`, the cash to collect (items + fee). No name, phone or address: the booking call reads them from the order. An order without a
+  stored fee (only from before V11) gets no row: ERROR and `order.delivery.fee.missing`, the accept goes through.
+  `CANCEL_DUE`, `CANCELLED` and `CANCEL_REFUSED` exist in the CHECK only; nothing writes them yet.
+- **Booking job** (every 5 s, `app.delivery`): gauges; then nothing more when it is switched off (`job.enabled`) or no partner is configured; once a minute a row for
+  orders in ACCEPTED, PREPARING or READY that have none (accepted by an instance older than V14; ≤ 50, WARN); then one booking after the other until 5 s are used up.
+  **Claim** (commit: `attempts + 1`, `next_at` = now + 60 s lease) → **call, without a transaction or connection, ≤ 10 s** → **answer**, which
+  counts only while state and `attempts` are those of the claim; a late "booked" only fills an empty `partner_ref`, and a partner number over 100 characters is left out with a WARN. The order id is the partner's
+  idempotency key, so a second call after a crash is the same booking. Failed → again after 30 s, doubling to 10 min, never given up, ERROR from the 3rd attempt.
+  Refused → `BOOK_REFUSED`, final, ERROR.
+- **The store's order view** has `driver`: `SEARCHING` (not booked after 3 attempts or more) or `REFUSED`, only while the order waits for its driver.
+- **Reports** (`ApplyDeliveryReportUseCase`: PICKED_UP, DELIVERED with the collected cash, FAILED; no endpoint yet, a real partner's callback will call it).
+  The order is locked, then its delivery, and `Order.reportCheck` decides at once: PICKED_UP → DELIVERING, also without "ready"; DELIVERED, also without a pick-up;
+  FAILED → DELIVERY_FAILED, a Release with `restock = false` (what comes back is entered by hand, BR-ORD-09), the daily slot stays used.
+  The first end counts. A repeat changes nothing; a pick-up after the end only fills `picked_up_at`. The opposite end, or any report on a cancelled order, changes
+  no order: `deliveries.problem` and an ERROR. The cash is stored the first time in every case, because a driver holds it.
+  A report on an order that is not cancelled makes its delivery `BOOKED`, whatever the job had to do. History actor `PARTNER`, without a user.
+- **The mock** (profile `mock-delivery`): takes every booking and reports through the same use case (`MockDeliveryJob`): picked up 30 s after "ready", delivered 60 s
+  later. To try the other ways: `app.delivery-partner.mock.available`, `refuse`, `outcome`, `pick-up-without-ready` (`application-mock-delivery.yaml`).
+
 ### Customer orders (`CustomerOrderQueryService`, `CancelOrderService`, BR-FUL-02, BR-ORD-09, BR-ORD-16)
 - `GET /v1/order/me/orders` (`pageSize` 1..20, default 10, opaque `after`; newest first by `placed_at`, `id`) and
   `GET /v1/order/me/orders/{orderId}`. The customer is the token's `sub`, in every WHERE; another customer's order is the 404 of a
   missing one. Only placed orders (`placed_at IS NOT NULL`): one still being checked or refused belongs to its checkout.
 - List and order carry `customerId`, so that the web can drop an answer that belongs to another sign-in.
 - Delivery data only on the single order (`CustomerOrderView.delivery` is null in the list, whose SQL selects no delivery
-  column). `total` = items + fee, null on orders from before fees were kept.
+  column). `total` = items + fee, null on orders from before fees were kept. `readyAt`, `pickedUpAt` and `endedAt` are in both.
 - `reason` is the `StoreRejectReason` or `CancelReason` code. `cancelled_at` and `cancel_reason` (V12) are written with every
   move to CANCELLED; an order cancelled by an older instance has neither: the view answers its `release_reason` and no time.
 - **Cancel**: `POST /v1/order/me/orders/{orderId}/cancel` with `X-Expected-User` (the customer the page shows; 400 without, 409
@@ -230,8 +251,8 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   **without a row lock** (see Pitfalls). Revocation is eventual (U5): a request that passed the guard may finish after
   the member was removed. The merchant's status is not checked: order-service has none, and what a suspended merchant's
   staff may read is open question Q35.
-- **Who decided**: every action of staff writes the caller's subject to `order_transitions.actor_user_id`; SYSTEM
-  rows (placement, saga, auto-accept, the deadline job) leave it NULL. `OrderTransition` refuses a user on a non-STORE
+- **Who decided**: every action of staff writes the caller's subject to `order_transitions.actor_user_id`; SYSTEM,
+  CUSTOMER and PARTNER rows leave it NULL. `OrderTransition` refuses a user on a non-STORE
   row; `AcceptOrderService`, `AdvanceOrderService`, `RejectOrderService` and `OrderDecisionTransactions.reject` require one on a STORE decision
   and none on a SYSTEM one (the CHECK `ck_order_transitions_actor_user` stays lenient for rolling deploys). It never goes
   into an event, the outbox `correlation_context` or a Kafka header.
@@ -260,7 +281,7 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
 ### Metrics and alerts
 Micrometer, prefix `order.saga.` (the access projection: `order.access.projection.`), on `/actuator/metrics` (port
 9068). Tags never carry an id. Security: `order.security.denied{reason}` (MISSING_TOKEN, INVALID_TOKEN, FORBIDDEN,
-KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token), `order.checkout.expired` (keys newly stored as EXPIRED: they had no stored outcome, so their PlaceCheckout is late, lost, failing or in the DLT: check the consumer lag and `PlaceCheckout.DLT`), `order.delivery.quotes{outcome}` (stores answered: QUOTED, DELIVERY_UNAVAILABLE, STORE_UNAVAILABLE), `order.delivery.quotes.busy` (requests refused), `order.delivery.quote.purged`, `order.delivery.quote.purge.failed` (a purge run ended by a failure). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
+KEYS_UNAVAILABLE), `security.jwks.fetch.failures` (gauge), `order.access.denied` (guard refusals, no tags), `order.service.token.failures` (failed fetches of our own token), `order.checkout.expired` (keys newly stored as EXPIRED: they had no stored outcome, so their PlaceCheckout is late, lost, failing or in the DLT: check the consumer lag and `PlaceCheckout.DLT`), `order.delivery.quotes{outcome}` (stores answered: QUOTED, DELIVERY_UNAVAILABLE, STORE_UNAVAILABLE), `order.delivery.quotes.busy` (requests refused), `order.delivery.quote.purged`, `order.delivery.quote.purge.failed` (a purge run ended by a failure), `order.delivery.bookings{result}` (the partner's answers: BOOKED, REFUSED, FAILED), `order.delivery.added.late` (rows the booking job added). There is no alert backend yet; define these with it: any `order.service.token.failures`; any record in `MerchantMemberChanged.DLT`;
 `order.access.projection.failed` rising for 5 min; member consumer lag > 60 s; oldest-PENDING age (`oldest.pending.age.seconds`, by `created_at`) > 5 min; any
 `stock.command.attempts.over3`; a rising `checkout.rejected{code=RESERVE_TIMEOUT}` / `reserve.timeout` rate; most checkouts refused with `checkout.rejected{code=DELIVERY_FEE_CHANGED}` or `DELIVERY_UNAVAILABLE`
 (the quotes are off, or a wrong fee setting; `checkout.rejected` counts refusals at intake and after placement, once per code, not the re-sent answers);
@@ -269,7 +290,10 @@ reset by a clean run, not a time window: with the database down each aborted run
 `counter.giveback.missed`; a rising `order.delivery.quotes{outcome=STORE_UNAVAILABLE}` or `order.delivery.quotes.busy`; `order.delivery.quote.purge.failed` rising in two runs in a row (old quotes are not deleted); `acceptance.oldest.overdue.seconds` > 60 (the deadline job is stuck or switched off, so
 stock stays held); `security.jwks.fetch.failures` > 0 for 2 min (every token refused, 503); a spike of
 `order.security.denied{reason=INVALID_TOKEN}`; `order.access.denied` rising (members whose access has not arrived,
-or a projection that lags). The job alerts apply to `job=accept-deadline` too. Counters `acceptance.accepted{actor}` and
+or a projection that lags). Delivery: any `order.delivery.bookings{result=REFUSED}` (the store must cancel), `order.delivery.booking.attempts.over3`, `order.delivery.problem{kind}`,
+`order.delivery.fee.missing`, `order.delivery.report.unknown` or `order.delivery.cash.differs`; `order.delivery.booking.oldest.due.seconds` > 300 (also with the job off or no partner);
+`order.delivery.pickup.oldest.waiting.seconds` (since "ready") and `order.delivery.oldest.on.its.way.seconds` above what the partner promises: nobody else can end such an order.
+The job alerts apply to `job=accept-deadline` and `job=delivery-booking` too. Counters `acceptance.accepted{actor}` and
 `acceptance.rejected{actor,reason}` show the decisions, `customer.cancelled{stock}` the customers' cancels (CONFIRM_SENT: inventory had not answered yet); `order.access.projection.applied` and `.skipped` (after commit)
 and `.failed{kind=TRANSIENT|CONNECTION|OTHER}` (each failed delivery attempt) show the projection.
 
@@ -283,15 +307,15 @@ per area (`<area>` = `checkout`, `order`, …) as in stores-service; inventory-s
 | Domain (no Spring) | `domain/model`, `valueobject`, `enums`, `event`, `exception` | Aggregates, value objects, statuses, domain exceptions |
 | Application | `application/usecase/<area>`, `service/<area>` | Inbound ports `XxxUseCase`; `@UseCase` services, `@Transactional` here |
 | | `application/command`, `dto`, `mapper`, `repository`, `client` | `XxxCmd` in, `XxxDto` out, MapStruct mappers, outbound ports |
-| | `application/metrics`, `application/support` | `SagaMetrics`, `CheckoutMetrics`, `MemberProjectionMetrics`, `StoreAccessMetrics` and `DeliveryQuoteMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text), `AddressRules`, `ContractText`, `Pause` |
+| | `application/metrics`, `application/support` | `SagaMetrics`, `CheckoutMetrics`, `MemberProjectionMetrics`, `StoreAccessMetrics`, `DeliveryQuoteMetrics` and `DeliveryMetrics` ports; `DbFailures` (connection failure, transient kind, PII-free cause text), `AddressRules`, `ContractText`, `Pause` |
 | | `application/service/access` | `StoreAccessService` (the projection), `StoreAccessGuard` (the access check) |
 | Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Controllers (`internal` = `@Hidden`, `/internal/v1/order/...`), `OrderExceptionHandler` (extends oms-core `GlobalExceptionHandler`) |
-| | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout`, `StoreAccess`, `DeliveryQuote` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
+| | `infrastructure/persistence` | JDBC adapters (`Checkout`, `Order`, `StoreDayCounter`, `OutboxEvent`, `TransactionTimeout`, `StoreAccess`, `DeliveryQuote`, `Delivery` + `PersistenceAdapter`; `JdbcValues`); JPA entities when an aggregate needs them |
 | | `infrastructure/message` | Kafka consumers, `KafkaMdc`, external DTOs in `message/dto` (anti-corruption layer) |
-| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerCheckoutMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics`, `MicrometerDeliveryQuoteMetrics` |
+| | `infrastructure/job`, `metrics` | `@JobAdapter` scheduled jobs (call a use case, nothing else); `MicrometerSagaMetrics`, `MicrometerCheckoutMetrics`, `MicrometerMemberProjectionMetrics`, `MicrometerStoreAccessMetrics`, `MicrometerDeliveryQuoteMetrics`, `MicrometerDeliveryMetrics` |
 | | `infrastructure/security` | `SecurityConfig`, `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/web` | `JsonBodyFilter` (415 for a body that is not JSON, 413 above 16 KB), `AccessLogFilter` (one line per request; oms-core's request log is off) |
-| | `infrastructure/client`, `config` | `StoresOrderQuoteClient`, `ServiceTokenClient`, `MockDeliveryPartnerClient`; `DeliveryPartnerConfig`, `JsonOnlyConfig`, Kafka error handling, the decoder bean, listener and scheduling config, properties |
+| | `infrastructure/client`, `config` | `StoresOrderQuoteClient`, `ServiceTokenClient`, `MockDeliveryPartnerClient`, `MockDeliveryJob`, `NoDeliveryPartnerClient`; `DeliveryPartnerConfig`, `MockDeliveryJobConfig`, `JsonOnlyConfig`, Kafka error handling, the decoder bean, listener and scheduling config, properties |
 
 ## Logging (MDC)
 
@@ -307,7 +331,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 2. **Port + command**: `application/usecase/<area>/XxxUseCase`, `application/command/<area>/XxxCmd`.
 3. **Service**: `application/service/<area>/XxxService` with `@UseCase` + `@Transactional`. When the service calls
    another service or loops over rows, it is **not** transactional and calls a `XxxTransactions` bean, one bounded
-   transaction (`timeout`) per call (`CheckoutTransactions`, `StockSagaTransactions`; `TransactionalAnnotationTest`).
+   transaction (`timeout`) per call (`CheckoutTransactions`, `StockSagaTransactions`, `DeliveryBookingTransactions`; `TransactionalAnnotationTest`).
 4. **Message out** (event, command or reply): `OutboxEventRepository.saveAll` (`MANDATORY`) in the **same transaction**
    as the state change, never a Kafka producer (workspace system rules 2 and 8). Topic = `eventType`, key =
    `aggregateId`; set exactly one of `customerId` (checkout replies) or `merchantId` (stock commands): V1 CHECK.
@@ -315,7 +339,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V13`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V14`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -338,10 +362,10 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   `CustomerOrderControllerTest` (whose orders, the cancel's header and codes, 401, 403, every 400 without an echo, no delivery data or note in a log line at TRACE),
   `DeliveryQuoteControllerTest` and `DeliveryQuoteLoggingTest` (no address in an answer or, at TRACE, in a log line; none from the query string), `JsonBodyFilterTest` (type and size),
   `DeliveryFeeCheckTest` (which shown fee counts: age, owner, amount), `QuoteDeliveryServiceTest`,
-  `DeliveryPartnerConfigTest` (no start without a partner),
+  `DeliveryPartnerConfigTest` (no start without a partner, the mock's answers), `OrderReportCheckTest` (every report in every status),
   `SecurityConfigPropertiesTest` (the committed `oms.security`: ENFORCE, no open path, and `internal-access`; the integration job is not a
   required check), `ManagementPortRequestMatcherTest`, `StoreAccessGuardTest`. The job services are tested with a moving clock
-  (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`: grace, budget, each
+  (`ReserveTimeoutServiceTest`, `StockCommandResendServiceTest`, `RejectOverdueOrdersServiceTest`, `BookDeliveriesServiceTest`: grace, budget, each
   failure path, the kill switch).
   `StoresOrderQuoteClientTest` runs against a real local JDK `HttpServer` (MockRestServiceServer replaces the request
   factory and cannot prove timeouts). Contract tests validate payloads against `src/contractTest/resources` (copies of
@@ -356,15 +380,16 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   otherwise the plan depends on autoanalyze timing after TRUNCATE),
   `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9, V10 and V11 CHECKs), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row), `FlywayV12MigrationIT` (the same for V12 on a V11
-  database), `FlywayV13MigrationIT` (V13 on a V12 database), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
+  database), `FlywayV13MigrationIT` (V13 on a V12 database), `FlywayV14MigrationIT` (the repeated backfill, the CHECKs), `DeliverySqlIT` (the booking job finds its work through partial indexes, never by a scan of `orders`), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
   one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`, `CustomerCancelIT` (every state, and each race in both orders with one side held open). Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,
   REMOVED, OWNER of another merchant: 404, nothing written; a positive control), `StoreAccessGuardConcurrencyIT` (a
   held `store_access` row does not make the guard wait; a committed REMOVED is refused). Two ports:
-  `ManagementPortIT` (the whole application on random ports: actuator only on the management port, the chain runs
+  `ManagementPortIT` (its context stays open for the whole run: a new job's delay goes into its properties; the whole application on random ports: actuator only on the management port, the chain runs
   there). `DeliveryQuoteIT` (one row per shown fee, parallel requests, the purge
-  against a refresh, a store that still accepts while 10 quote requests hang). Races:
+  against a refresh, a store that still accepts while 10 quote requests hang). `DeliveryBookingIT` (lease, crash, retry, two instances, missing rows, no connection held
+  during the call) and `DeliveryReportIT` (every order of reports, the Release, the races, the mock, no delivery data in a log line at TRACE). Races:
   `StockSagaConcurrencyIT`, `StoreOrderConcurrencyIT` (repeated 5 times), `BrokenConnectionIT` (the server frozen with
   `PostgresIT.freeze` / `unfreeze` in a statement, at a commit and in both saga jobs). PII: `OrderPiiErrorIT`. Run:
   `./gradlew integrationTest`; CI job `Integration tests` (not a required check yet).
@@ -404,7 +429,7 @@ In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `developm
 - **The PlaceCheckout listener is off** (`app.kafka.place-checkout.enabled: false`, also gates `PlaceCheckout.DLT`):
   D1, turn it on only for local tests until the go-live gates are built. An accepted order holds its stock sold and
   nothing can cancel it once the store accepted; the app logs a WARN at startup when it is on.
-- **Store decisions take one order row, then one counter**, and never the checkout: the reply handlers take checkout →
+- **Store decisions take one order row, then its `deliveries` row (accept) or one counter (reject)**, and never the checkout: the reply handlers take checkout →
   orders → counters, so there is no cycle. A transaction touches at most one (store, local day) per store
   (`uk_orders_checkout_store`), so store order alone orders the counters.
 - **The stock-reply listeners are on** even while PlaceCheckout is off (`app.kafka.stock-replies.enabled`, also gates
