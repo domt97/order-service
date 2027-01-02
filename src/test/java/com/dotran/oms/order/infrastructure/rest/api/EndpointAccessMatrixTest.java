@@ -6,6 +6,7 @@ import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
 import com.dotran.oms.order.application.usecase.checkout.ExpireCheckoutUseCase;
 import com.dotran.oms.order.application.usecase.delivery.QuoteDeliveryUseCase;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
@@ -70,7 +71,9 @@ class EndpointAccessMatrixTest {
             Map.entry("GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders", Access.AUTHENTICATED),
             Map.entry("GET /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}", Access.AUTHENTICATED),
             Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/accept", Access.AUTHENTICATED),
-            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/reject", Access.AUTHENTICATED)));
+            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/reject", Access.AUTHENTICATED),
+            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/prepare", Access.AUTHENTICATED),
+            Map.entry("POST /v1/order/merchants/{merchantId}/stores/{storeId}/orders/{orderId}/ready", Access.AUTHENTICATED)));
 
     @Autowired private MockMvc mvc;
     @Autowired @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
@@ -78,6 +81,7 @@ class EndpointAccessMatrixTest {
     @MockBean private GetStoreOrderUseCase getOrder;
     @MockBean private AcceptOrderUseCase acceptOrder;
     @MockBean private RejectOrderUseCase rejectOrder;
+    @MockBean private AdvanceOrderUseCase advanceOrder;
     @MockBean private ExpireCheckoutUseCase expireCheckout;
     @MockBean private QuoteDeliveryUseCase quoteDelivery;
     @MockBean private com.dotran.oms.order.application.usecase.order.ListCustomerOrdersUseCase listCustomerOrders;

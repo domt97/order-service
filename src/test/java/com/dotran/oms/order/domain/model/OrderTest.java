@@ -6,6 +6,8 @@ import com.dotran.oms.core.domain.id.ProductId;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.order.common.id.CheckoutId;
 import com.dotran.oms.order.domain.enums.OrderStatus;
+import com.dotran.oms.order.domain.enums.PreparationCheck;
+import com.dotran.oms.order.domain.enums.PreparationStep;
 import com.dotran.oms.order.domain.enums.StockState;
 import com.dotran.oms.order.domain.enums.StoreDecisionCheck;
 import com.dotran.oms.order.domain.enums.StoreRejectReason;
@@ -19,6 +21,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -147,5 +150,37 @@ class OrderTest {
                 .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
         assertThat(seen(OrderStatus.CANCELLED, StockState.RELEASE_SENT, null).acceptCheck(Instant.EPOCH))
                 .isEqualTo(StoreDecisionCheck.NOT_ALLOWED);
+    }
+
+    @Test
+    @DisplayName("however far an accepted order has come: accept is a repeat, reject is refused as accepted")
+    void decidedLongAgo() {
+        for (OrderStatus later : List.of(OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.DELIVERING,
+                OrderStatus.DELIVERED, OrderStatus.COMPLETED, OrderStatus.DELIVERY_FAILED)) {
+            Order o = seen(later, StockState.CONFIRMED, null);
+            assertThat(o.acceptCheck(DUE)).as(later.name()).isEqualTo(StoreDecisionCheck.ALREADY_DONE);
+            assertThat(o.rejectCheck()).as(later.name()).isEqualTo(StoreDecisionCheck.ACCEPTED);
+        }
+    }
+
+    @Test
+    @DisplayName("preparing and ready per status (BR-ORD-06): preparing may be skipped, a step behind the order is a repeat")
+    void preparation() {
+        Map<OrderStatus, PreparationCheck> preparing = Map.of(
+                OrderStatus.PLACED, PreparationCheck.NOT_ACCEPTED, OrderStatus.ACCEPTED, PreparationCheck.APPLY,
+                OrderStatus.PREPARING, PreparationCheck.ALREADY_DONE, OrderStatus.READY, PreparationCheck.ALREADY_DONE,
+                OrderStatus.DELIVERING, PreparationCheck.ALREADY_DONE, OrderStatus.DELIVERED, PreparationCheck.ALREADY_DONE,
+                OrderStatus.COMPLETED, PreparationCheck.ALREADY_DONE, OrderStatus.DELIVERY_FAILED, PreparationCheck.ALREADY_DONE,
+                OrderStatus.REJECTED, PreparationCheck.REJECTED, OrderStatus.CANCELLED, PreparationCheck.CANCELLED);
+        for (OrderStatus status : OrderStatus.values()) {
+            Order o = seen(status, StockState.CONFIRMED, null);
+            if (status == OrderStatus.PENDING) {
+                assertThatThrownBy(() -> o.preparationCheck(PreparationStep.READY)).isInstanceOf(IllegalStateException.class);
+                continue;
+            }
+            assertThat(o.preparationCheck(PreparationStep.PREPARING)).as(status.name()).isEqualTo(preparing.get(status));
+            assertThat(o.preparationCheck(PreparationStep.READY)).as(status.name())
+                    .isEqualTo(status == OrderStatus.PREPARING ? PreparationCheck.APPLY : preparing.get(status));
+        }
     }
 }

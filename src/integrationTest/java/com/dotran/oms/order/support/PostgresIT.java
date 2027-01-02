@@ -200,6 +200,7 @@ public abstract class PostgresIT {
             com.dotran.oms.order.application.service.order.CancelOrderService.class,
             com.dotran.oms.order.application.service.order.AcceptOrderService.class,
             com.dotran.oms.order.application.service.order.RejectOrderService.class,
+            com.dotran.oms.order.application.service.order.AdvanceOrderService.class,
             com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class,
             com.dotran.oms.order.application.service.order.RejectOverdueOrdersService.class,
             com.dotran.oms.order.application.service.access.StoreAccessService.class,

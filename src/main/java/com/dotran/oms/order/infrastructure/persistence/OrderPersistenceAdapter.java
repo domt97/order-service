@@ -139,6 +139,9 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 reject_reason = COALESCE(CAST(:rejectReason AS varchar), reject_reason),
                 cancelled_at = COALESCE(CAST(:cancelledAt AS timestamptz), cancelled_at),
                 cancel_reason = COALESCE(CAST(:cancelReason AS varchar), cancel_reason),
+                preparing_at = COALESCE(CAST(:preparingAt AS timestamptz), preparing_at),
+                ready_at = COALESCE(CAST(:readyAt AS timestamptz), ready_at),
+                ended_at = COALESCE(CAST(:endedAt AS timestamptz), ended_at),
                 updated_at = :now
             WHERE id = :id AND merchant_id = :merchantId AND checkout_id = :checkoutId
               AND status = :fromStatus AND stock_state = :fromStock
@@ -255,6 +258,9 @@ public class OrderPersistenceAdapter implements OrderRepository {
                 .addValue("rejectReason", t.rejectReason() == null ? null : t.rejectReason().name())
                 .addValue("cancelledAt", offset(t.cancelledAt()))
                 .addValue("cancelReason", t.cancelReason() == null ? null : t.cancelReason().name())
+                .addValue("preparingAt", offset(t.preparingAt()))
+                .addValue("readyAt", offset(t.readyAt()))
+                .addValue("endedAt", offset(t.endedAt()))
                 .addValue("storeId", t.storeId() == null ? null : t.storeId().getValue())
                 .addValue("dueAfter", offset(t.dueAfter()))
                 .addValue("now", offset(t.now())));

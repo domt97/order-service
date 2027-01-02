@@ -12,7 +12,9 @@ public class StoreOrderRestMapper {
     public StoreOrderResponse toResponse(StoreOrderView v) {
         return new StoreOrderResponse(v.id(), v.orderNumber(), v.status().name(), v.placedAt(), v.confirmedAt(),
                 v.acceptDueAt(), v.acceptedAt(), v.promisedReadyAt(),
-                v.rejectReason() == null ? null : v.rejectReason().name(), v.currency(), v.itemsTotal(),
+                v.preparingAt(), v.readyAt(), v.pickedUpAt(), v.endedAt(),
+                v.rejectReason() == null ? null : v.rejectReason().name(),
+                v.cancelReason(), v.currency(), v.itemsTotal(),
                 v.deliveryFee(), v.lines().stream().map(l -> new StoreOrderResponse.Line(l.sku(), l.productName(),
                         l.skuName(), l.quantity(), l.unitPrice(), l.lineTotal(), l.note())).toList());
     }

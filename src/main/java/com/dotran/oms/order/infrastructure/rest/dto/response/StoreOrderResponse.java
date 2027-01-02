@@ -11,15 +11,22 @@ import java.util.UUID;
 public record StoreOrderResponse(
         UUID id,
         String orderNumber,
-        @Schema(allowableValues = {"PLACED", "ACCEPTED", "REJECTED", "CANCELLED"}) String status,
+        @Schema(allowableValues = {"PLACED", "ACCEPTED", "PREPARING", "READY", "DELIVERING", "DELIVERED",
+                "COMPLETED", "DELIVERY_FAILED", "REJECTED", "CANCELLED"}) String status,
         Instant placedAt,
         @Schema(description = "When the stock was confirmed: the order became visible to the store") Instant confirmedAt,
         @Schema(description = "Accept before this; null for an auto-accepted order, kept after a decision")
         Instant acceptDueAt,
         Instant acceptedAt,
         @Schema(description = "acceptedAt + the store's preparation time; null without one") Instant promisedReadyAt,
+        @Schema(description = "When staff said so; null when the step was skipped") Instant preparingAt,
+        Instant readyAt,
+        @Schema(description = "When the driver took the goods; always null until the delivery is built") Instant pickedUpAt,
+        @Schema(description = "Rejected, cancelled, delivered or not delivered") Instant endedAt,
         @Schema(allowableValues = {"OUT_OF_STOCK", "TOO_BUSY", "STORE_CLOSING", "OTHER", "ACCEPT_TIMEOUT"})
         String rejectReason,
+        @Schema(description = "Why it was cancelled", allowableValues = {"CUSTOMER_CANCELLED", "STOCK_NOT_CONFIRMED"})
+        String cancelReason,
         String currency,
         BigDecimal itemsTotal,
         @Schema(description = "What the customer pays for the delivery, on top of itemsTotal; null on an order from before fees were kept") BigDecimal deliveryFee,

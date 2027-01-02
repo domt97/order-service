@@ -9,9 +9,11 @@ import com.dotran.oms.order.application.command.order.StoreOrderRef;
 import com.dotran.oms.order.application.dto.order.StoreOrderList;
 import com.dotran.oms.order.application.service.checkout.CheckoutTransactions;
 import com.dotran.oms.order.application.usecase.order.AcceptOrderUseCase;
+import com.dotran.oms.order.application.usecase.order.AdvanceOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.GetStoreOrderUseCase;
 import com.dotran.oms.order.application.usecase.order.ListStoreOrdersUseCase;
 import com.dotran.oms.order.application.usecase.order.RejectOrderUseCase;
+import com.dotran.oms.order.domain.enums.PreparationStep;
 import com.dotran.oms.order.domain.model.Order;
 import com.dotran.oms.order.infrastructure.message.StockReplyConsumers;
 import com.dotran.oms.order.support.PostgresIT;
@@ -49,6 +51,8 @@ class StoreOrderTenancyIT extends PostgresIT {
     private AcceptOrderUseCase acceptOrder;
     @Autowired
     private RejectOrderUseCase rejectOrder;
+    @Autowired
+    private AdvanceOrderUseCase advanceOrder;
 
     private final UUID merchant = UUID.randomUUID();
     private final UUID storeA = UUID.randomUUID();
@@ -102,6 +106,11 @@ class StoreOrderTenancyIT extends PostgresIT {
                 .hasMessage("Order not found");
         assertThatThrownBy(() -> rejectOrder.reject(ref, "OTHER", user)).isInstanceOf(NotFoundException.class)
                 .hasMessage("Order not found");
+
+        for (PreparationStep step : PreparationStep.values()) {
+            assertThatThrownBy(() -> advanceOrder.advance(ref, step, user)).isInstanceOf(NotFoundException.class)
+                    .hasMessage("Order not found");
+        }
 
         assertThat(count("SELECT count(*) FROM order_transitions")).isEqualTo(history);
         assertThat(wal.changes()).noneMatch(WalSlot.Change::isOutbox);

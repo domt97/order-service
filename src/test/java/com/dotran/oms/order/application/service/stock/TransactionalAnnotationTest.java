@@ -75,6 +75,10 @@ class TransactionalAnnotationTest {
                 .getMethod("reject", com.dotran.oms.order.application.command.order.StoreOrderRef.class, String.class,
                         com.dotran.oms.core.domain.id.UserId.class)
                 .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
+        assertThat(com.dotran.oms.order.application.service.order.AdvanceOrderService.class
+                .getMethod("advance", com.dotran.oms.order.application.command.order.StoreOrderRef.class,
+                        com.dotran.oms.order.domain.enums.PreparationStep.class, com.dotran.oms.core.domain.id.UserId.class)
+                .getAnnotation(Transactional.class).timeout()).isEqualTo(5);
         Method reject = Arrays.stream(com.dotran.oms.order.application.service.order.OrderDecisionTransactions.class
                 .getMethods()).filter(m -> m.getName().equals("reject")).findFirst().orElseThrow();
         assertThat(reject.getAnnotation(Transactional.class).propagation())

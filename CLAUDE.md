@@ -11,7 +11,7 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 
 ## Owns
 
-**Today: checkout intake and placement, and the store's accept/reject** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
+**Today: checkout intake and placement, the store's accept/reject, and its "preparing" and "ready"** (ADR 0007, ADR 0006). Consumes `PlaceCheckout`
 (Kafka, listener **off by default**: `app.kafka.place-checkout.enabled`, D1: on only once the go-live gates are built;
 missing: cancel of an accepted order, the delivery up to `DELIVERED` with the reconciliation of its cash, the confirmed email and
 forgot password (ADR 0007, ADR 0011 part B)), checks every store
@@ -21,7 +21,7 @@ checkout, one order per store (lines, delivery snapshot and fee, the store's nam
 one transaction. Inventory's five replies (listeners **on by default**, `app.kafka.stock-replies.enabled`, so a started
 saga always ends) decide it: `CheckoutPlaced` with the order
 numbers, or `CheckoutRejected` with every reason. A confirmed order then waits for its store (or is auto-accepted):
-staff accept or reject it over REST, and a job rejects it after the 5-minute window. Four jobs: reserve timeout, the
+staff accept or reject it over REST, and a job rejects it after the 5-minute window. Staff then say "preparing" and "ready". Four jobs: reserve timeout, the
 re-send of open Confirm/Release, the accept deadline, the delivery quote purge. Customers ask for the delivery fee per store before the checkout
 (**off by default**, `app.delivery-quotes.enabled`), read their own orders and cancel one the store has not accepted (*Customer orders*). cart-service ends its wait for an unanswered checkout with the
 internal `by-key/expire` (*Checkout expiry*). Planned: cancel of an accepted order, booking
@@ -34,7 +34,7 @@ V3), `orders`, `order_lines`, `store_day_counters`, `order_transitions` (V3), th
 `orders` (V4; their CHECKs V5), `store_access` (V6), `order_transitions.actor_user_id` (V7, nullable: the staff member of a STORE decision),
 `order_lines.note` (V8, nullable: the shopper's note on the item, BR-CRT-09), `checkouts.content_hash` and `causation_id`
 nullable for EXPIRED only (V9, `ck_checkouts_content`), `delivery_quotes` (V10), `orders.store_name` and the CHECK
-on its fee (V11; both are null on older orders), `orders.cancelled_at` and `cancel_reason` (V12). Port
+on its fee (V11; both are null on older orders), `orders.cancelled_at` and `cancel_reason` (V12), `preparing_at`, `ready_at`, `picked_up_at` and `ended_at` (V13). Port
 **8068**; actuator on the management port **9068**.
 
 ### Checkout intake (`PlaceCheckoutService`)
@@ -138,11 +138,12 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   (`confirmed_at IS NOT NULL`); `decided_at` is set only on decisions it could see. Nothing goes to inventory: the stock
   was confirmed at placement. `promised_ready_at` = accepted + preparation time, or null.
 - **REST** `/v1/order/merchants/{merchantId}/stores/{storeId}/orders` (a user token and the store guard, see
-  *Security and store access*): list (`status=PLACED|ACCEPTED|REJECTED`, `pageSize` 1..50, default 20, opaque `after`
-  cursor; PLACED by deadline, decided latest first; a caller who may not act for the store gets 404; an OWNER naming a
+  *Security and store access*): list (`status=PLACED|OPEN|ENDED|ACCEPTED|REJECTED`, `pageSize` 1..50, default 20, opaque `after`
+  cursor; PLACED by deadline, OPEN (accepted and not ended) earliest accepted first, the others latest first; ACCEPTED and REJECTED
+  stay until no oms-web in use asks for them; a caller who may not act for the store gets 404; an OWNER naming a
   store id its merchant does not have gets an empty list), detail,
   `POST …/{orderId}/accept`, `POST …/{orderId}/reject {reason}` (`OUT_OF_STOCK`, `TOO_BUSY`, `STORE_CLOSING`, `OTHER`,
-  Q-B). Each line carries its `note` (null without one). Apart from that text the
+  Q-B), `POST …/{orderId}/prepare`, `POST …/{orderId}/ready`. Each line carries its `note` (null without one). Apart from that text the
   responses carry no customer or delivery data (Q-E): reads use `StoreOrderViewRepository`, which selects no
   delivery column.
 - **Writes** lock the order row by merchant and store (`lockVisible`, FOR UPDATE, lock 2 s, statement 3 s,
@@ -152,8 +153,16 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   (staff and job share `OrderDecisionTransactions.reject`) → REJECTED/RELEASE_SENT, `release_restock = true` (also for
   OUT_OF_STOCK, Q-H), `release_reason` STORE_REJECTED or ACCEPT_TIMEOUT, the daily slot back, one Release in the outbox;
   the re-send job repeats it. Staff may reject after the deadline until the job has.
+- **Preparing and ready** (`AdvanceOrderService`, `Order.preparationCheck`, BR-ORD-06): locked and guarded like an accept, a change of
+  `status` and its time only (`preparing_at`, `ready_at`), nothing to inventory. READY also straight from ACCEPTED; a step behind the order
+  is 200 with nothing written. `OrderStatus.accepted()` is "accepted, however far it has come": accept answers 200 from there, reject
+  `ORDER_ACCEPTED`. A new status after the accept belongs in it, and in the predicate of the OPEN list and its index.
+- **`ended_at`** (V13) is written with every end of an order the store could see (`confirmed_at` set), by our clock: the ENDED list shows only
+  orders that have it. Every new way to end an order must write it. An order ended by an instance older than V13 misses in that list until
+  the next migration repeats the backfill.
 - **Error codes** (API: renaming one is BREAKING): 409 `ACCEPT_WINDOW_CLOSED` (deadline passed, or rejected for it),
-  `ORDER_REJECTED`, `ORDER_ACCEPTED`, `ORDER_NOT_ACCEPTABLE`, `ORDER_NOT_REJECTABLE`; 400 `VALIDATION_FAILED` (every
+  `ORDER_REJECTED`, `ORDER_ACCEPTED`, `ORDER_NOT_ACCEPTABLE`, `ORDER_NOT_REJECTABLE`, `ORDER_NOT_ACCEPTED` and `ORDER_CANCELLED`
+  (preparing, ready); 400 `VALIDATION_FAILED` (every
   400, Spring's own included, is an ErrorResponse whose message never repeats the input); 503 `ORDER_BUSY` +
   `Retry-After: 1` (lock or statement timeout, deadlock); 404 without a code (missing, another merchant's or store's,
   not confirmed, or a store the caller may not act for: one body, "Order not found"); 401 `UNAUTHENTICATED` (no or an
@@ -202,7 +211,7 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   `/internal` path is open only to the services named for it in `app.security.internal-access` (oms-core `InternalAccess`; today
   `by-key/expire` for `cart-service`): a new endpoint or caller is added there first. Every other path is denied, except the API docs with
   `public-docs` (localdev) and actuator health and metrics on the management port. `issuer-uri` and `jwk-set-uri` have no
-  default: the service does not start without them. `@CurrentUser UserId` on the four store-order handlers, `@CurrentCustomer CustomerId` on `/v1/order/me`.
+  default: the service does not start without them. `@CurrentUser UserId` on every store-order handler, `@CurrentCustomer CustomerId` on `/v1/order/me`.
 - **Our own token** (`infrastructure/client/ServiceTokenClient`, `app.clients.service-token`): stores-service answers
   `order-quote` only to a service token (audience `oms-internal`) of a client it names. order-service gets one with the
   client-credentials grant (client `order-service`, Basic header) when a quote needs it, keeps it in memory, renews it from
@@ -213,17 +222,17 @@ Nothing checks the checkout's age: called too early, it only ends that checkout.
   `ORDER_SERVICE_CLIENT_SECRET` have no default outside `localdev`: the service does not start without them. The token goes
   on the order-quote request only, never on the shared `RestClient.Builder`. To run order-service without it, stores-service
   must be on `internal-mode: OPEN` **and** this code reverted: OPEN alone still checks a token that is sent.
-- **`StoreAccessGuard`** (`application/service/access`) runs first in each of the four use cases, inside their
+- **`StoreAccessGuard`** (`application/service/access`) runs first in every store-order use case, inside its
   transaction and before any order row is locked (reject checks its code first, 400): `StoreAccessRepository.mayAct` =
   the caller's `store_access` row for the merchant is active and covers the store (`all_stores`, or the store in
-  `store_ids`). Every role may read, accept and reject (BR-USR-03, BR-USR-06). A refusal is the same 404 as a missing
+  `store_ids`). Every role may read, accept, reject, prepare and mark ready (BR-USR-03, BR-USR-06). A refusal is the same 404 as a missing
   order, counted in `order.access.denied` and logged at INFO (merchant and store; the user is in the MDC). It reads
   **without a row lock** (see Pitfalls). Revocation is eventual (U5): a request that passed the guard may finish after
   the member was removed. The merchant's status is not checked: order-service has none, and what a suspended merchant's
   staff may read is open question Q35.
-- **Who decided**: a staff accept or reject writes the caller's subject to `order_transitions.actor_user_id`; SYSTEM
+- **Who decided**: every action of staff writes the caller's subject to `order_transitions.actor_user_id`; SYSTEM
   rows (placement, saga, auto-accept, the deadline job) leave it NULL. `OrderTransition` refuses a user on a non-STORE
-  row; `AcceptOrderService`, `RejectOrderService` and `OrderDecisionTransactions.reject` require one on a STORE decision
+  row; `AcceptOrderService`, `AdvanceOrderService`, `RejectOrderService` and `OrderDecisionTransactions.reject` require one on a STORE decision
   and none on a SYSTEM one (the CHECK `ck_order_transitions_actor_user` stays lenient for rolling deploys). It never goes
   into an event, the outbox `correlation_context` or a Kafka header.
 - **Actuator** only on the management port (`management.server.port`, 9068), health and metrics only:
@@ -306,7 +315,7 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
 5. **Message in**: a consumer in `infrastructure/message` maps the external DTO to a command and is **idempotent**
    (Debezium delivers at least once).
 6. **Errors**: map in `OrderExceptionHandler`; codes listed in this file (`BusinessException.withCode`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V12`). Every
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V13`). Every
    merchant-owned table carries `merchant_id`, every customer-owned one `customer_id` (workspace system rule 4).
 8. **Tests** mirroring the package; native SQL, constraints and transactions get an integration test.
 
@@ -343,12 +352,11 @@ built on the injected `RestClient.Builder` sends the MDC `requestId` as `X-Reque
   scheduler: the ITs call the job services). The outbox as Debezium sees it through a `test_decoding` slot
   (`support/WalSlot`); `support/Orders` and `support/Sagas` build placed checkouts and reply records.
   SQL: `StoreAccessSqlIT` (version guard, mismatch, the V6 CHECKs by name, two connections on one row, a lock timeout
-  is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 indexes; known flake: in a full run the planner sometimes
-  picks `ix_orders_accept_due`, because the plan depends on autoanalyze timing after TRUNCATE; fix: `ANALYZE orders`
-  before the EXPLAIN),
+  is SQL state 55P03), `CheckoutSqlIT`, `OrderSqlIT`, `StoreOrderViewSqlIT` (keyset pages, EXPLAIN uses the V4 and V13 indexes, after `ANALYZE orders`:
+  otherwise the plan depends on autoanalyze timing after TRUNCATE),
   `StoreDayCounterSqlIT`, `OutboxSqlIT`, `FlywayMigrationIT` (the V4, V5 and V7 CHECKs by name, the V8 column, the V9, V10 and V11 CHECKs), `FlywayV5MigrationIT` (V5
   on a V4 database in a scratch schema: backfill, validation, rollback on a broken row), `FlywayV12MigrationIT` (the same for V12 on a V11
-  database), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
+  database), `FlywayV13MigrationIT` (V13 on a V12 database), `CustomerOrderViewSqlIT` (another customer's order is 404, ties, old rows, the index). Transactions: `CheckoutTransactionIT`,
   `PlacementTransactionIT`, `CheckoutExpiryIT` (the stored outcomes, another customer's key, the races of expiry and placement with
   one side held in an open transaction, the lock timeout, a late command). Flows: `PlaceCheckoutConsumerIT`, `StockReplyConsumersIT`, `MerchantMemberChangedConsumerIT`, `ReserveTimeoutJobIT`,
   `StockCommandResendJobIT`, `StoreOrderIT`, `AcceptDeadlineJobIT`, `CustomerCancelIT` (every state, and each race in both orders with one side held open). Tenancy and access: `StoreOrderTenancyIT` (another merchant, another store, no membership, STAFF of another store,

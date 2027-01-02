@@ -113,7 +113,7 @@ public class OrderDecisionTransactions {
                 .toStatus(OrderStatus.REJECTED).toStock(StockState.RELEASE_SENT).now(now)
                 .stockDueAt(now.plus(properties.resendInitial()))
                 .releaseRestock(true).releaseReason(releaseReason)
-                .rejectReason(reason).decidedAt(now)
+                .rejectReason(reason).decidedAt(now).endedAt(now)
                 .actor(actor).reason(reason.name()).actorUserId(actorUserId)
                 .build());
         if (!moved) {
@@ -146,7 +146,8 @@ public class OrderDecisionTransactions {
                 .toStatus(OrderStatus.CANCELLED).toStock(confirmed ? StockState.RELEASE_SENT : StockState.CONFIRM_SENT)
                 .now(now).cancelledAt(now).cancelReason(CancelReason.CUSTOMER_CANCELLED).actor(CUSTOMER).reason(reason);
         if (confirmed) {
-            t.stockDueAt(now.plus(properties.resendInitial())).releaseRestock(true).releaseReason(reason);
+            t.stockDueAt(now.plus(properties.resendInitial())).releaseRestock(true).releaseReason(reason)
+                    .endedAt(now); // confirmed: the store could see it
         }
         if (!orders.transition(t.build())) {
             throw new IllegalStateException("Locked order not PLACED with its stock confirmed or being confirmed: orderId="

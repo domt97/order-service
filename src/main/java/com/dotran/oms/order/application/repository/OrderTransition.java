@@ -25,7 +25,8 @@ import java.util.Objects;
  * Two optional guards narrow the match: {@code storeId} (the store of a staff decision) and {@code dueAfter} (only an
  * order whose accept deadline is after this instant matches). The acceptance fields ({@code acceptDueAt} …
  * {@code rejectReason}) are written only when set, like the others. {@code cancelledAt} and {@code cancelReason} go together
- * and only with a move to CANCELLED. {@code actorUserId} (the IdP subject of the staff
+ * and only with a move to CANCELLED. {@code endedAt} belongs to every end of an order the store could see: its lists sort by
+ * it. {@code actorUserId} (the IdP subject of the staff
  * member behind a STORE decision, ADR 0008) goes to the history row; only a STORE transition may carry one. A STORE
  * transition without one is still accepted here (rows written before identity existed, a rolling deploy): the staff
  * writers require it themselves.
@@ -38,6 +39,7 @@ public record OrderTransition(OrderId orderId, MerchantId merchantId, CheckoutId
                               Boolean releaseRestock, String releaseReason, Instant acceptDueAt, Instant acceptedAt,
                               Instant promisedReadyAt, Instant decidedAt, StoreRejectReason rejectReason,
                               StoreId storeId, Instant dueAfter, Instant cancelledAt, CancelReason cancelReason,
+                              Instant preparingAt, Instant readyAt, Instant endedAt,
                               String actor, String reason,
                               UserId actorUserId) {
 
